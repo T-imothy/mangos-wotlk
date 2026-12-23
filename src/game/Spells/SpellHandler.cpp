@@ -444,11 +444,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     // client provided targets
     SpellCastTargets targets;
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-    recvPacket >> targets.ReadForCaster(caster);
-#else
     recvPacket >> targets.ReadForCaster(_player);
-#endif
 
     // some spell cast packet including more data (for projectiles)
     HandleClientCastFlags(recvPacket, cast_flags, targets);
@@ -622,6 +618,19 @@ void WorldSession::HandlePetCancelAuraOpcode(WorldPacket& recvPacket)
         pet->SendPetActionFeedback(FEEDBACK_PET_DEAD);
         return;
     }
+
+    if (spellInfo->HasAttribute(SPELL_ATTR_NO_AURA_CANCEL))
+        return;
+
+    if (spellInfo->HasAttribute(SPELL_ATTR_EX_NO_AURA_ICON) && !IsSpellHaveAura(spellInfo, SPELL_AURA_TRACK_RESOURCES))
+        return;
+
+    if (IsPassiveSpell(spellInfo))
+        return;
+
+    SpellAuraHolder* holder = pet->GetSpellAuraHolder(spellId);
+    if (!holder || !holder->IsPositive())
+        return;
 
     pet->RemoveAurasDueToSpell(spellId);
 }

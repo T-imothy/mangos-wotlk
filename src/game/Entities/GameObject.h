@@ -805,8 +805,9 @@ class GameObject : public WorldObject
         void AddToWorld() override;
         void RemoveFromWorld() override;
 
+        // a zero rotation (the default) is built from the orientation ang, see SetLocalRotation
         virtual bool Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map, uint32 phaseMask, float x, float y, float z, float ang,
-                    const QuaternionData & rotation = QuaternionData(), uint8 animprogress = GO_ANIMPROGRESS_DEFAULT, GOState go_state = GO_STATE_READY);
+                    const QuaternionData & rotation = QuaternionData(0, 0, 0, 0), uint8 animprogress = GO_ANIMPROGRESS_DEFAULT, GOState go_state = GO_STATE_READY);
 
         void Update(const uint32 diff) override;
         void Heartbeat() override;
@@ -861,7 +862,7 @@ class GameObject : public WorldObject
         void Respawn();
         bool IsSpawned() const;
         bool IsSpawnedByDefault() const { return m_spawnedByDefault; }
-        uint32 GetRespawnDelay() const override { return m_respawnDelay.count(); }
+        uint32 GetRespawnDelay() const override { return std::chrono::duration_cast<std::chrono::seconds>(m_respawnDelay).count(); }
         void SetRespawnDelay(std::chrono::seconds delay, bool once = false)
         {
             m_respawnDelay = delay;
@@ -986,6 +987,7 @@ class GameObject : public WorldObject
         bool IsAtInteractDistance(Player const* player, uint32 maxRange = 0) const;
 
         SpellEntry const* GetSpellForLock(Player const* player) const;
+        bool KeepsLockWhenOpened() const;
 
         float GetStationaryX() const { if (GetGOInfo()->type != GAMEOBJECT_TYPE_MO_TRANSPORT) return m_stationaryPosition.GetPositionX(); return 0.f; }
         float GetStationaryY() const { if (GetGOInfo()->type != GAMEOBJECT_TYPE_MO_TRANSPORT) return m_stationaryPosition.GetPositionY(); return 0.f; }
@@ -1019,7 +1021,7 @@ class GameObject : public WorldObject
     protected:
         uint32      m_spellId;
         TimePoint   m_respawnTime;                          // time of next respawn (or despawn if GO have owner()),
-        std::chrono::milliseconds m_respawnDelay;           // (secs) if 0 then current GO state no dependent from timer
+        std::chrono::milliseconds m_respawnDelay;           // if 0 then current GO state no dependent from timer
         bool        m_respawnOverriden;
         bool        m_respawnOverrideOnce;
         bool        m_forcedDespawn;
@@ -1027,6 +1029,7 @@ class GameObject : public WorldObject
         bool        m_spawnedByDefault;
         TimePoint   m_cooldownTime; // used as internal reaction delay time store (not state change reaction).
         // For traps/goober this: spell casting cooldown, for doors/buttons: reset time.
+        TimePoint   m_inUseEndTime;                         // door a player activated: end of its GO_FLAG_IN_USE (max if no player did)
 
         uint32      m_captureTimer;                         // (msecs) timer used for capture points
         float       m_captureSlider;                        // capture point slider value in range of [0..100]

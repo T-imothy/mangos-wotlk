@@ -284,6 +284,15 @@ struct FireNovaShaman : public SpellScript
         return SPELL_CAST_OK;
     }
 
+    void OnSpellCastResultOverride(SpellCastResult& result, uint32& param1, uint32& param2) const override
+    {
+        if (result == SPELL_FAILED_TOTEMS)
+        {
+            result = SPELL_FAILED_CUSTOM_ERROR;
+            param1 = SPELL_FAILED_CUSTOM_ERROR_83;
+        }
+    }
+
     void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
     {
         if (effIdx != EFFECT_INDEX_0)
@@ -413,13 +422,6 @@ struct HealingStreamTotemEffect : public SpellScript
             Unit* caster = spell->GetCaster();
             if (Unit* owner = caster->GetOwner())
             {
-                // spell have SPELL_DAMAGE_CLASS_NONE and not get bonuses from owner, use main spell for bonuses
-                if (spell->m_triggeredBySpellInfo)
-                {
-                    damage = int32(owner->SpellHealingBonusDone(unitTarget, spell->m_triggeredBySpellInfo, effIdx, damage, HEAL));
-                    damage = int32(unitTarget->SpellHealingBonusTaken(owner, spell->m_triggeredBySpellInfo, effIdx, damage, HEAL));
-                }
-
                 // Restorative Totems
                 Aura* restorativeTotems = owner->GetAura(16206, EFFECT_INDEX_1);
                 if (!restorativeTotems)

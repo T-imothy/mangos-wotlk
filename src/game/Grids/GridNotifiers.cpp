@@ -29,131 +29,72 @@
 
 using namespace MaNGOS;
 
-void VisibleChangesNotifier::Visit(CameraMapType& m)
-{
-    for (auto& iter : m)
-    {
-        if (iter.getSource()->IsSendInProgress() || iter.getSource()->GetOwner()->HasAtClient(&i_object))
-            continue;
-        UpdateData data;
-        iter.getSource()->UpdateVisibilityOf(&i_object, data);
-        m_unvisitedGuids.erase(iter.getSource()->GetOwner()->GetObjectGuid());
-        data.SendData(*iter.getSource()->GetOwner()->GetSession());
-    }
-}
-
 void VisibleNotifier::Notify()
 {
     Player& player = *i_camera.GetOwner();
 
-    // at this moment i_clientGUIDs have guids that not iterate at grid level checks
-    // but exist one case when this possible and object not out of range: transports
-    if (GenericTransport* transport = player.GetTransport())
-    {
-        for (auto itr : transport->GetPassengers())
-        {
-            if (i_clientGUIDs.find(itr->GetObjectGuid()) != i_clientGUIDs.end())
-            {
-                // ignore far sight case
-                if (itr->IsPlayer())
-                {
-                    UpdateData data;
-                    static_cast<Player*>(itr)->UpdateVisibilityOf(static_cast<Player*>(itr), &player, data);
-                    data.SendData(*static_cast<Player*>(itr)->GetSession());
-                }
-                player.UpdateVisibilityOf(&player, itr, i_data, i_visibleNow);
-                i_clientGUIDs.erase(itr->GetObjectGuid());
-            }
-        }
-    }
+    // the vehicles met are decided, then their passengers: nested vehicles first
+    std::stable_sort(i_vehiclePassengers.begin(), i_vehiclePassengers.end(),
+        [](WorldObject const* a, WorldObject const* b) { return a->GetCarrierDepth() < b->GetCarrierDepth(); });
+    for (WorldObject* passenger : i_vehiclePassengers)
+        i_camera.UpdateVisibilityOf(passenger);
 
-    // Far objects update on player notify
-    for (GuidSet::iterator itr = i_clientGUIDs.begin(); itr != i_clientGUIDs.end();)
-    {
-        GuidSet::iterator current = itr++;
-        if (WorldObject* obj = player.GetMap()->GetWorldObject(*current))
-        {
-            if (!obj->GetVisibilityData().IsVisibilityOverridden())
-                continue;
-
-            player.UpdateVisibilityOf(&player, obj, i_data);
-            i_clientGUIDs.erase(current);
-        }
-    }
-
-    for (GuidSet::iterator itr = i_clientGUIDs.begin(); itr != i_clientGUIDs.end();)
-    {
-        if ((*itr).IsMOTransport())
-        {
-            itr = i_clientGUIDs.erase(itr);
-            continue;
-        }
-        ++itr;
-    }
-
-    if (player.IsPendingPhaseChange())
-    {
-        player.GetMap()->UpdateInfinite(player, i_data, i_clientGUIDs, i_visibleNow);
-        player.RemovePendingPhaseChange();
-    }
-
-    // generate outOfRange for not iterate objects
-    i_data.AddOutOfRangeGUID(i_clientGUIDs);
-    for (GuidSet::iterator itr = i_clientGUIDs.begin(); itr != i_clientGUIDs.end(); ++itr)
-    {
-        if (WorldObject* target = player.GetMap()->GetWorldObject(*itr))
-        {
-            if (target->GetTypeId() == TYPEID_UNIT)
-                player.BeforeVisibilityDestroy(static_cast<Creature*>(target));
-            player.RemoveAtClient(target);
-        }
-        else
-        {
-            // The object may already have left the map. Drop the one-sided
-            // reference too, or every later camera pass copies it again.
-            player.GetClientGuids().erase(*itr);
-#ifdef ENABLE_PLAYERBOTS
-            if (player.isRealPlayer())
-#endif
-                sLog.outCustomLog("Object was %s in current map.", player.GetMap()->m_objRemoveList.find(*itr) == player.GetMap()->m_objRemoveList.end() ? "not found" : "found");
-        }
-        
-
-        DEBUG_FILTER_LOG(LOG_FILTER_VISIBILITY_CHANGES, "%s is out of range (no in active cells set) now for %s",
-                         itr->GetString().c_str(), player.GetGuidStr().c_str());
-    }
-
-    // Bot cameras populate AddAtClient too. Finish out-of-range cleanup,
-    // including transport and overridden-visibility exceptions, before
-    // skipping client notification. Stealth checks also use HasAtClient.
 #ifdef ENABLE_PLAYERBOTS
     if (!player.isRealPlayer())
         return;
 #endif
 
-    if (i_data.HasData())
-    {
-        // send create/outofrange packet to player (except player create updates that already sent using SendUpdateToPlayer)
-        if (i_processSend)
-            i_data.SendData(*player.GetSession());
-    }
+    // the objects at the client that were not met around the camera
+    GuidVector notMetGuids;
+    player.GetObjectsNotMetByCameraVisit(notMetGuids);
 
-    // Now do operations that required done at object visibility change to visible
-
-    // send data at target visibility change (adding to client)
-    if (i_processSend)
+    GenericTransport* transport = player.GetTransport();
+    for (ObjectGuid const& guid : notMetGuids)
     {
-        for (auto vItr : i_visibleNow)
+        // a transport of the map is never met around the camera nor found by GetWorldObject: it stays at the client while
+        // it is on the map (Map::SendInitInfiniteObjects, Map::UpdateInfinite, Transport::UpdateForMap)
+        if (guid.IsMOTransport())
+            continue;
+
+        WorldObject* target = player.GetMap()->GetWorldObject(guid);
+        if (!target)
         {
-            // target aura duration for caster show only if target exist at caster client
-            if (vItr != &player && vItr->isType(TYPEMASK_UNIT))
-                player.SendAurasForTarget((Unit*)vItr);
+            sLog.outCustomLog("Object was %s in current map.", player.GetMap()->m_objRemoveList.find(guid) == player.GetMap()->m_objRemoveList.end() ? "not found" : "found");
+            player.ScheduleOutOfRange(guid);
+            continue;
         }
+
+        // the passengers of the player's transport are not always met around the camera but stay visible
+        if (transport && target->GetTransport() == transport)
+            {
+                // ignore far sight case
+            if (target->IsPlayer())
+                static_cast<Player*>(target)->UpdateVisibilityOf(target, &player);
+            player.UpdateVisibilityOf(&player, target);
+            continue;
+        }
+
+        // far objects update on player notify
+        if (target->GetVisibilityData().IsVisibilityOverridden())
+        {
+            player.UpdateVisibilityOf(&player, target);
+            continue;
+        }
+
+        if (target->GetTypeId() == TYPEID_UNIT)
+            player.BeforeVisibilityDestroy(static_cast<Creature*>(target));
+        player.ScheduleOutOfRange(target);
+        player.AfterVisibilityDestroy(target);
+
+        DEBUG_FILTER_LOG(LOG_FILTER_VISIBILITY_CHANGES, "%s is out of range (no in active cells set) now for %s",
+                         guid.GetString().c_str(), player.GetGuidStr().c_str());
     }
-    else
-        for (auto vItr : i_visibleNow)
-            if (vItr != &player && vItr->isType(TYPEMASK_UNIT))
-                i_data.AddAfterCreatePacket(Player::BuildAurasForTarget(static_cast<Unit const*>(vItr)));
+
+    if (player.IsPendingPhaseChange())
+    {
+        player.GetMap()->UpdateInfinite(player);
+        player.RemovePendingPhaseChange();
+    }
 }
 
 void MessageDeliverer::Visit(CameraMapType& m)
@@ -352,7 +293,13 @@ bool MaNGOS::AnyAssistCreatureInRangeCheck::operator()(Creature* u)
     if (u == i_funit)
         return false;
 
-    if (!u->CanAssistInCombatAgainst(i_funit, i_enemy))
+    // without an enemy, only living allies of the sender qualify
+    if (!i_enemy)
+    {
+        if (!u->IsAlive() || !u->CanAssist(i_funit))
+            return false;
+    }
+    else if (!u->CanAssistInCombatAgainst(i_funit, i_enemy))
         return false;
 
     // too far

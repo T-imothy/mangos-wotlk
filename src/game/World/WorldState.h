@@ -471,6 +471,19 @@ struct LoveIsInTheAir
     uint32 counters[LOVE_LEADER_MAX]; // potential race condition which wont cause anything critical
 };
 
+struct OutdoorPvPStateData
+{
+    std::mutex outdoorPvpMutex;
+    std::map<uint32, GuidVector> outdoorPvpZonePlayers;
+    uint8 eplTowersAlliance = 0;
+    uint8 eplTowersHorde = 0;
+    Team silithusZoneOwner = TEAM_NONE;
+    // TBC
+    Team hellfireZoneOwner = TEAM_NONE;
+    Team zangarGraveyardOwner = TEAM_NONE;
+    Team terokkarZoneOwner = TEAM_NONE;
+};
+
 // Intended for implementing server wide scripts, note: all behaviour must be safeguarded towards multithreading
 class WorldState
 {
@@ -609,6 +622,14 @@ class WorldState
             data << int32(value);
             ++count;
         }
+
+        // OutdoorPvP state
+        void SetEplTowerData(uint8 towersHorde, uint8 towersAlliance);
+        void SetSilithusZoneOwner(Team zoneOwner);
+        // TBC
+        void SetHellfireZoneOwner(Team zoneOwner);
+        void SetZangarmarshGraveyardOwner(Team graveyardOwner);
+        void SetTerokkarZoneOwner(Team zoneOwner);
     private:
         std::map<uint32, GuidVector> m_areaPlayers;
         std::map<uint32, GuidVector> m_zonePlayers;
@@ -622,7 +643,7 @@ class WorldState
         void RespawnEmeraldDragons();
 
         uint8 m_emeraldDragonsState;
-        uint32 m_emeraldDragonsTimer;
+        TimePoint m_emeraldDragonsRespawnTime;
         std::vector<uint32> m_emeraldDragonsChosenPositions;
         AhnQirajData m_aqData;
         std::map<uint32, AQResources> m_aqWorldstateMapReverse;
@@ -663,6 +684,9 @@ class WorldState
         bool m_highlordKruulSpawned;
         uint32 m_highlordKruulTimer;
         uint8 m_highlordKruulChosenPosition;
+
+        // OutdoorPvP state - synched from respective map for buffs
+        OutdoorPvPStateData m_outdoorPvpStateData;
 };
 
 #define sWorldState MaNGOS::Singleton<WorldState>::Instance()

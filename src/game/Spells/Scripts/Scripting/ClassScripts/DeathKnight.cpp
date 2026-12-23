@@ -21,6 +21,7 @@
 #include "AI/ScriptDevAI/base/CombatAI.h"
 #include "AI/ScriptDevAI/ScriptDevAIMgr.h"
 
+// 55090 - Scourge Strike
 struct ScourgeStrike : public SpellScript
 {
     void OnHit(Spell* spell, SpellMissInfo missInfo) const override
@@ -44,8 +45,15 @@ struct ScourgeStrike : public SpellScript
     }
 };
 
+// 46584 - Raise Dead
 struct RaiseDeadDk : public SpellScript
 {
+    void OnSpellCastResultOverride(SpellCastResult& result, uint32& param1, uint32& param2) const override
+    {
+        if (result == SPELL_FAILED_BAD_TARGETS)
+            param1 = SPELL_FAILED_CUSTOM_ERROR_11;
+    }
+
     bool OnCheckTarget(const Spell* spell, Unit* target, SpellEffectIndex eff) const override
     {
         if (eff == EFFECT_INDEX_1)
@@ -87,6 +95,7 @@ struct RaiseDeadDk : public SpellScript
     }
 };
 
+// 47541 - Death Coil
 struct DeathCoilDK : public SpellScript
 {
     void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
@@ -115,8 +124,15 @@ struct DeathCoilDK : public SpellScript
     }
 };
 
+// 49194 - Unholy Blight
 struct UnholyBlightDK : public AuraScript
 {
+    bool OnCheckProc(Aura* /*aura*/, ProcExecutionData& data) const override
+    {
+        // the damage over time is a share of the damage dealt
+        return data.damage != 0;
+    }
+
     SpellAuraProcResult OnProc(Aura* aura, ProcExecutionData& procData) const override
     {
         uint32 damagePercent = aura->GetModifier()->m_amount;
@@ -130,6 +146,9 @@ struct UnholyBlightDK : public AuraScript
     }
 };
 
+// 49208 - Reaping
+// 49467 - Death Rune Mastery
+// 54637 - Blood of the North
 struct DeathRuneDK : public AuraScript
 {
     bool OnCheckProc(Aura* aura, ProcExecutionData& procData) const override
@@ -176,6 +195,7 @@ struct DeathRuneDK : public AuraScript
     }
 };
 
+// 50452 - Bloodworm
 struct Bloodworm : public SpellScript
 {
     void OnSummon(Spell* spell, Creature* summon) const override
@@ -186,6 +206,7 @@ struct Bloodworm : public SpellScript
     }
 };
 
+// 50453 - Health Leech
 struct HealthLeechPassive : public AuraScript
 {
     SpellAuraProcResult OnProc(Aura* aura, ProcExecutionData& procData) const override
@@ -196,15 +217,27 @@ struct HealthLeechPassive : public AuraScript
     }
 };
 
+// 51052 - Anti-Magic Zone
 struct AntiMagicZone : public SpellScript
 {
-    void OnSummon(Spell* /*spell*/, Creature* summon) const override
+    void OnSummon(Spell* spell, Creature* summon) const override
     {
         summon->SetFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_HIDE_BODY);
         summon->CastSpell(nullptr, 40031, TRIGGERED_OLD_TRIGGERED);
+        if (Unit* caster = spell->GetCaster())
+        {
+            caster->AddSummonForOnDeathDespawn(summon->GetObjectGuid());
+
+            // the zone absorbs up to its health: the spell value plus twice the caster's attack power
+            uint32 health = spell->GetDamage() + 2 * uint32(caster->GetTotalAttackPowerValue(BASE_ATTACK));
+            summon->SetLevel(caster->GetLevel());
+            summon->SetMaxHealth(health);
+            summon->SetHealth(health);
+        }
     }
 };
 
+// 49158 - Corpse Explosion
 struct CorpseExplosionDK : public SpellScript
 {
     bool OnCheckTarget(const Spell* spell, Unit* target, SpellEffectIndex eff) const override
@@ -245,6 +278,7 @@ struct CorpseExplosionDK : public SpellScript
     }
 };
 
+// 47496 - Explode
 struct ExplodeGhoulCorpseExplosion : public SpellScript
 {
     void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
@@ -271,6 +305,8 @@ struct ExplodeGhoulCorpseExplosion : public SpellScript
     }          
 };
 
+// 55078 - Blood Plague
+// 55095 - Frost Fever
 struct DeathKnightDisease : public AuraScript
 {
     void OnApply(Aura* aura, bool apply) const override
@@ -335,16 +371,18 @@ struct CryptFeverServerside : public AuraScript
     }
 };
 
-struct ArmyOfTheDead : public AuraScript
+// 42650 - Army of the Dead
+struct ArmyOfTheDeadDK : public AuraScript
 {
     int32 OnAuraValueCalculate(AuraCalcData& data, int32 value) const override
     {
         if (data.effIdx == EFFECT_INDEX_1)
-            value = data.target->GetParryChance() + data.target->GetDodgeChance();
+            value = -int32(data.target->GetParryChance() + data.target->GetDodgeChance());
         return value;
     }
 };
 
+// 42651 - Army of the Dead
 struct ArmyOfTheDeadGhoul : public SpellScript
 {
     void OnSummon(Spell* /*spell*/, Creature* summon) const override
@@ -357,6 +395,7 @@ struct ArmyOfTheDeadGhoul : public SpellScript
     }
 };
 
+// 49018 - Sudden Doom
 struct SuddenDoom : public AuraScript
 {
     bool OnCheckProc(Aura* aura, ProcExecutionData& /*data*/) const override
@@ -377,6 +416,7 @@ struct SuddenDoom : public AuraScript
     }
 };
 
+// 52284 - Will of the Necropolis
 struct WillOfTheNecropolis : public AuraScript
 {
     void OnAbsorb(Aura* aura, int32& currentAbsorb, int32& remainingDamage, uint32& /*reflectedSpellId*/, int32& /*reflectDamage*/, bool& /*preventedDeath*/, bool& /*dropCharge*/, DamageEffectType /*damageType*/) const override
@@ -716,7 +756,7 @@ struct ObliterateDK : public SpellScript
         // in official data, supposedly removed eff 1 is not removed, effect 0 that worked differently isnt removed, and actual functionality is stored in eff2
         if (effIdx == EFFECT_INDEX_1)
             if (Aura* glyphOfObliterate = spell->GetCaster()->GetAura(58671, EFFECT_INDEX_1))
-                spell->SetDamageDoneModifier(float(glyphOfObliterate->GetSpellProto()->CalculateSimpleValue(EFFECT_INDEX_2)) / 100, EFFECT_INDEX_1);
+                spell->SetDamageDoneModifier((float(glyphOfObliterate->GetSpellProto()->CalculateSimpleValue(EFFECT_INDEX_2)) + 100.0f) / 100.0f, EFFECT_INDEX_1);
     }
 };
 
@@ -784,7 +824,7 @@ struct FrostPresence : public AuraScript
         Unit* target = aura->GetTarget();
         if (apply)
         {
-            target->CastSpell(nullptr, SPELL_FROST_PRESENCE_STAMINA_AND_THREAT, TRIGGERED_OLD_TRIGGERED);
+            target->CastSpell(nullptr, SPELL_FROST_PRESENCE_STAMINA_AND_THREAT, TRIGGERED_OLD_TRIGGERED);      
         }
         else
         {
@@ -905,7 +945,7 @@ struct BloodPresence : public AuraScript
         Unit* target = aura->GetTarget();
         if (apply)
         {
-            target->CastSpell(nullptr, SPELL_BLOOD_PRESENCE_HEAL, TRIGGERED_OLD_TRIGGERED);
+            target->CastSpell(nullptr, SPELL_BLOOD_PRESENCE_HEAL, TRIGGERED_OLD_TRIGGERED);            
         }
         else
         {
@@ -1022,9 +1062,86 @@ struct ImprovedUnholyPresence : public AuraScript
     }
 };
 
+// 48743 - Death Pact
+struct DeathPactDk : public SpellScript
+{
+    // Note: There is an indication that a selected target might not be necessary
+    SpellCastResult OnCheckCast(Spell* spell, bool /*strict*/) const override
+    {
+        Unit* caster = spell->GetCaster();
+        if (!caster->IsPlayer())
+            return SPELL_FAILED_ERROR;
+
+        ObjectGuid selectionGuid = static_cast<Player*>(caster)->GetSelectionGuid();
+        if (!selectionGuid)
+            return SPELL_FAILED_OUT_OF_RANGE;
+
+        Pet* target = caster->GetMap()->GetPet(selectionGuid);
+        // alive
+        if (!target || target->IsDead())
+            return SPELL_FAILED_TARGETS_DEAD;
+        // undead
+        if (target->GetCreatureType() != CREATURE_TYPE_UNDEAD)
+            return SPELL_FAILED_BAD_TARGETS;
+        // owned
+        if (target->GetOwnerGuid() != caster->GetObjectGuid())
+            return SPELL_FAILED_UNKNOWN;
+
+        float dist = GetSpellRadius(sSpellRadiusStore.LookupEntry(spell->m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_1]));
+        if (!target->IsWithinDistInMap(caster, dist))
+            return SPELL_FAILED_OUT_OF_RANGE;
+
+        return SPELL_CAST_OK;
+    }
+
+    void OnSpellCastResultOverride(SpellCastResult& result, uint32& param1, uint32& param2) const override
+    {
+        if (result == SPELL_FAILED_UNKNOWN)
+        {
+            result = SPELL_FAILED_CUSTOM_ERROR;
+            param1 = SPELL_FAILED_CUSTOM_ERROR_52;
+        }
+        else if (result == SPELL_FAILED_BAD_TARGETS)
+        {
+            result = SPELL_FAILED_CUSTOM_ERROR;
+            param1 = SPELL_FAILED_CUSTOM_ERROR_53;
+        }
+        else if (result == SPELL_FAILED_OUT_OF_RANGE)
+        {
+            result = SPELL_FAILED_CUSTOM_ERROR;
+            param1 = SPELL_FAILED_CUSTOM_ERROR_54;
+        }
+    }
+
+     bool OnCheckTarget(const Spell* spell, Unit* target, SpellEffectIndex effIdx) const override
+     {
+         if (effIdx != EFFECT_INDEX_1)
+             return true;
+
+         Unit* caster = spell->GetCaster();
+         if (!caster->IsPlayer())
+             return false;
+
+         ObjectGuid selectionGuid = static_cast<Player*>(caster)->GetSelectionGuid();
+         if (!selectionGuid)
+             return false;
+
+         return target->GetObjectGuid() == selectionGuid;
+     }
+
+    void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
+    {
+        Unit* target = spell->GetUnitTarget();
+        if (effIdx != EFFECT_INDEX_2 || !target)
+            return;
+
+        spell->SetDamage(spell->GetDamage() * target->GetMaxHealth() / 100);
+    }
+};
+
 void LoadDeathKnightScripts()
 {
-    RegisterSpellScript<ScourgeStrike>("spell_scourge_strike");
+    RegisterSpellScript<ScourgeStrike>("spell_scourge_strike_dk");
     RegisterSpellScript<RaiseDeadDk>("spell_dk_raise_dead");
     RegisterSpellScript<DeathCoilDK>("spell_dk_death_coil");
     RegisterSpellScript<UnholyBlightDK>("spell_dk_unholy_blight");
@@ -1036,7 +1153,7 @@ void LoadDeathKnightScripts()
     RegisterSpellScript<ExplodeGhoulCorpseExplosion>("spell_explode_ghoul_corpse_explosion");
     RegisterSpellScript<DeathKnightDisease>("spell_death_knight_disease");
     RegisterSpellScript<CryptFeverServerside>("spell_crypt_fever_serverside");
-    RegisterSpellScript<ArmyOfTheDead>("spell_army_of_the_dead");
+    RegisterSpellScript<ArmyOfTheDeadDK>("spell_army_of_the_dead_dk");
     RegisterSpellScript<ArmyOfTheDeadGhoul>("spell_army_of_the_dead_ghoul");
     RegisterSpellScript<SuddenDoom>("spell_sudden_doom");
     RegisterSpellScript<WillOfTheNecropolis>("spell_will_of_the_necropolis");
@@ -1063,6 +1180,8 @@ void LoadDeathKnightScripts()
     RegisterSpellScript<ImprovedBloodPresence>("spell_improved_blood_presence");
     RegisterSpellScript<ImprovedFrostPresence>("spell_improved_frost_presence");
     RegisterSpellScript<ImprovedUnholyPresence>("spell_improved_unholy_presence");
+
+    RegisterSpellScript<DeathPactDk>("spell_death_pact_dk");
 
     Script* pNewScript = new Script;
     pNewScript->Name = "npc_gargoyle_dk";

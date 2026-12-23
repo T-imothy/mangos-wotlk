@@ -1534,19 +1534,34 @@ void CreatureEventAI::JustReachedHome()
 
 void CreatureEventAI::EnterEvadeMode()
 {
+    if (IsReturningHome())
+        return;
+
     UnitAI::EnterEvadeMode();
 
     // Handle Evade events
     IncreaseDepthIfNecessary();
     for (auto& i : m_CreatureEventAIList)
     {
-        if (i.event.event_type == EVENT_T_EVADE)
+        if (i.event.event_type == EVENT_T_EVADE && !i.event.evade.leashOnly)
             CheckAndReadyEventForExecution(i);
     }
     ProcessEvents();
 
     if ((m_despawnAggregationMask & AGGREGATION_EVADE) != 0)
         DespawnGuids(m_despawnGuids);
+}
+
+void CreatureEventAI::OnLeash()
+{
+    // Handle Evade events of the leash, before the evade itself
+    IncreaseDepthIfNecessary();
+    for (auto& i : m_CreatureEventAIList)
+    {
+        if (i.event.event_type == EVENT_T_EVADE && i.event.evade.leashOnly)
+            CheckAndReadyEventForExecution(i);
+    }
+    ProcessEvents();
 }
 
 void CreatureEventAI::JustDied(Unit* killer)

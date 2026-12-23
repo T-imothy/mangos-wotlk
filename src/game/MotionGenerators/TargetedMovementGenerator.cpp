@@ -689,9 +689,9 @@ bool ChaseMovementGenerator::IsReachablePositionToTarget(Unit& owner, float x, f
             if (!target.IsFalling())
                 return false;
         }
-        else if (this->i_target->IsFlying() && !owner.CanFly())
+        else if (!owner.CanFly() && !target.IsFalling())
         {
-            // if npc cant fly and target flies too high up, need to evade
+            // if npc cant fly and this position is too far below or above the target, need to evade
             if (std::max(std::fabs(targetPos.z - z) - owner.GetCombatReach() - target.GetCombatReach(), float(0))  > CREATURE_Z_ATTACK_RANGE_MELEE)
                 return false;
         }
@@ -923,17 +923,7 @@ bool FollowMovementGenerator::Move(Unit& owner, float x, float y, float z)
             if (!i_target->IsWithinLOS(x, y, (z + owner.GetCollisionHeight()), true))
                 i_target->GetPosition(x, y, z);
 
-        if (owner.GetTypeId() == TYPEID_PLAYER)
             owner.NearTeleportTo(x, y, z, o);
-        else
-        {
-            // Recovery relocates directly; the old spline must not move the
-            // follower back to its previous path on the next position update.
-            owner.InterruptMoving();
-            _clearUnitStateMove(owner);
-            owner.GetMap()->CreatureRelocation(static_cast<Creature*>(&owner), x, y, z, o);
-            owner.SendHeartBeat();
-        }
 
         return false;
     }
@@ -1164,8 +1154,8 @@ void FollowMovementGenerator::HandleFinalizedMovement(Unit& owner)
     _reachTarget(owner);
 }
 
-FormationMovementGenerator::FormationMovementGenerator(FormationSlotDataSPtr& sData, bool main) :
-    FollowMovementGenerator(*sData->GetMaster(), sData->GetDistance(), sData->GetDistance(), main, false, false),
+FormationMovementGenerator::FormationMovementGenerator(Unit& owner, FormationSlotDataSPtr& sData, bool main) :
+    FollowMovementGenerator(owner, *sData->GetMaster(), sData->GetDistance(), sData->GetDistance(), main, false, false),
     m_slot(sData), m_lastAngle(0), m_headingToMaster(false)
 {
     if (!this->i_path)

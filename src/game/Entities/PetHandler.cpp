@@ -60,6 +60,14 @@ void SendNoPathToOwner(Unit* pet)
     pet->SendPetActionFeedback(FEEDBACK_NO_PATH);
 }
 
+static bool IsSpellAimedAtEnemy(SpellEntry const* spellInfo)
+{
+    for (uint32 target : spellInfo->EffectImplicitTargetA)
+        if (IsUnitTargetTarget(target) && IsHostileTarget(target))
+            return true;
+    return false;
+}
+
 void WorldSession::HandlePetAction(WorldPacket& recv_data)
 {
     ObjectGuid petGuid;
@@ -367,15 +375,25 @@ void WorldSession::HandlePetActionHelper(uint8 flag, uint32 spellid, Unit* petUn
             if (!petUnit->hasUnitState(UNIT_STAT_POSSESSED))
                 flags |= TRIGGERED_PET_CAST;
 
-            const SpellRangeEntry* sRange = sSpellRangeStore.LookupEntry(spellInfo->rangeIndex);
-
             if (!IsSpellRequireTarget(spellInfo))
                 unit_target = nullptr;
-
-            if (unit_target && !(petUnit->IsWithinDistInMap(unit_target, sRange->maxRange) && petUnit->IsWithinLOSInMap(unit_target, true))
-                    && petUnit->CanAttackNow(unit_target))
+            else if (!unit_target && IsSpellAimedAtEnemy(spellInfo))
             {
-                charmInfo->SetSpellOpener(spellid, sRange->minRange, sRange->maxRange);
+                petUnit->SendPetActionFeedback(FEEDBACK_NOTHING_TO_ATT, spellid);
+                return;
+            }
+
+            Spell* spell = new Spell(petUnit, spellInfo, flags);
+            bool goToTarget = false;
+            if (unit_target && petUnit->CanAttackNow(unit_target))
+            {
+                SpellCastResult result = charmInfo->CheckOrderedSpell(spell, unit_target);
+                goToTarget = result == SPELL_FAILED_OUT_OF_RANGE || result == SPELL_FAILED_LINE_OF_SIGHT;
+            }
+
+            if (goToTarget)
+            {
+                charmInfo->SetSpellOpener(spell);
 
                 petUnit->AttackStop();
 
@@ -400,7 +418,6 @@ void WorldSession::HandlePetActionHelper(uint8 flag, uint32 spellid, Unit* petUn
                 return;
             }
 
-            Spell* spell = new Spell(petUnit, spellInfo, flags);
             SpellCastTargets targets;
             targets.setUnitTarget(unit_target);
             SpellCastResult result = spell->SpellStart(&targets);
@@ -650,13 +667,6 @@ void WorldSession::HandlePetRename(WorldPacket& recv_data)
         return;
     }
 
-    pet->SetName(name);
-
-    if (_player->GetGroup())
-        _player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_NAME);
-
-    pet->RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, UNIT_CAN_BE_RENAMED);
-
     if (isdeclined)
     {
         for (auto& i : declinedname.name)
@@ -672,6 +682,13 @@ void WorldSession::HandlePetRename(WorldPacket& recv_data)
             return;
         }
     }
+
+    pet->SetName(name);
+
+    if (_player->GetGroup())
+        _player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_NAME);
+
+    pet->RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, UNIT_CAN_BE_RENAMED);
 
     CharacterDatabase.BeginTransaction();
     if (isdeclined)

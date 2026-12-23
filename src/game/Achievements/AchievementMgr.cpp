@@ -420,7 +420,7 @@ bool AchievementCriteriaRequirement::Meets(uint32 criteria_id, Player const* sou
             if (!source->IsInWorld())
                 return false;
 
-            if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(source->GetCachedZoneId()))
+            if (OutdoorPvP* outdoorPvP = source->GetMap()->GetOutdoorPvPMgr().GetScript(source->GetCachedZoneId()))
                 return outdoorPvP->CheckAchievementCriteriaMeet(criteria_id, source, target, miscvalue1);
             else if (source->InBattleGround())
             {
@@ -1395,11 +1395,18 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                 break;
             }
             case ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM:
-                // speedup for non-login case
-                if (miscvalue1 && achievementCriteria->own_item.itemID != miscvalue1)
+                // login case: the items still owned are a lower bound of the items obtained
+                if (!miscvalue1)
+                {
+                    change = GetPlayer()->GetItemCount(achievementCriteria->own_item.itemID, true);
+                    progressType = PROGRESS_HIGHEST;
+                    break;
+                }
+                // miscvalue1 = item_id, miscvalue2 = count of items obtained
+                if (achievementCriteria->own_item.itemID != miscvalue1)
                     continue;
-                change = GetPlayer()->GetItemCount(achievementCriteria->own_item.itemID, true);
-                progressType = PROGRESS_HIGHEST;
+                change = miscvalue2;
+                progressType = PROGRESS_ACCUMULATE;
                 break;
             case ACHIEVEMENT_CRITERIA_TYPE_WIN_RATED_ARENA:
             {
@@ -1767,6 +1774,10 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
             case ACHIEVEMENT_CRITERIA_TYPE_HONORABLE_KILL:
             case ACHIEVEMENT_CRITERIA_TYPE_GET_KILLING_BLOWS:
             {
+                // AchievementMgr::UpdateAchievementCriteria might also be called on login - skip in this case
+                if (!miscvalue1)
+                    continue;
+
                 AchievementCriteriaRequirementSet const* data = sAchievementMgr.GetCriteriaRequirementSet(achievementCriteria);
                 if (data && !data->Meets(GetPlayer(), unit))
                     continue;

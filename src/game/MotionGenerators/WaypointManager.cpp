@@ -361,8 +361,8 @@ void WaypointManager::Load()
             node.x              = fields[3].GetFloat();
             node.y              = fields[4].GetFloat();
             node.z              = fields[5].GetFloat();
-            float ori = fields[5].GetFloat();
-            node.orientation = ori == 100.f ? std::nullopt : std::make_optional(ori);
+            float ori           = fields[6].GetFloat();
+            node.orientation    = ori == 100.f ? std::nullopt : std::make_optional(ori);
             node.delay          = fields[7].GetUInt32();
             node.script_id      = fields[8].GetUInt32();
 
@@ -525,7 +525,7 @@ bool WaypointManager::AddExternalNode(uint32 entry, int32 pathId, uint32 pointId
         return false;
     }
 
-    m_externalPathTemplateMap[(entry << 8) + pathId][pointId] = WaypointNode(x, y, z, o, waittime, scriptId);
+    m_externalPathTemplateMap[(entry << 8) + pathId][pointId] = WaypointNode(x, y, z, o == 100.f ? std::nullopt : std::make_optional(o), waittime, scriptId);
     return true;
 }
 

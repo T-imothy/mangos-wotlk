@@ -1118,7 +1118,6 @@ enum
     SPELL_SEAFORIUM_DEPTH_EXPLOSION         = 45502,
 };
 
-// Note: Creature is summoned as a TotemAI in the core. This script is required in order to tweak the creature's behavior
 struct npc_seaforium_depth_chargeAI : public Scripted_NoMovementAI
 {
     npc_seaforium_depth_chargeAI(Creature* pCreature) : Scripted_NoMovementAI(pCreature) { Reset(); }
@@ -1152,6 +1151,17 @@ UnitAI* GetAI_npc_seaforium_depth_charge(Creature* pCreature)
 {
     return new npc_seaforium_depth_chargeAI(pCreature);
 }
+
+// 45502 - Seaforium Depth Charge Explosion
+struct SeaforiumDepthChargeExplosion : public SpellScript
+{
+    bool OnCheckTarget(const Spell* /*spell*/, Unit* target, SpellEffectIndex eff) const override
+    {
+        if (eff == EFFECT_INDEX_1) // knockback: alive players only
+            return target->IsPlayer() && target->IsAlive();
+        return true;
+    }
+};
 
 /*######
 ## npc_mootoo_the_younger
@@ -1705,6 +1715,26 @@ struct ACSummonChainedMageHunter : public SpellScript
     }
 };
 
+// 46368 - Blow Cenarion Horn
+struct BlowCenarionHorn : public SpellScript
+{
+    SpellCastResult OnCheckCast(Spell* spell, bool /*strict*/) const override
+    {
+        if (!spell->m_targets.getUnitTargetGuid().IsCreatureOrVehicle() || spell->m_targets.getUnitTargetGuid().GetEntry() != 25804) // Harold Lane
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+
+    void OnSpellCastResultOverride(SpellCastResult& result, uint32& param1, uint32& param2) const override
+    {
+        if (result == SPELL_FAILED_BAD_TARGETS)
+        {
+            result = SPELL_FAILED_CUSTOM_ERROR;
+            param1 = SPELL_FAILED_CUSTOM_ERROR_23;
+        }
+    }
+};
+
 void AddSC_borean_tundra()
 {
     Script* pNewScript = new Script;
@@ -1796,4 +1826,6 @@ void AddSC_borean_tundra()
     RegisterSpellScript<ReinforcedNetBorean>("spell_reinforced_net_borean");
     RegisterSpellScript<CratesCarried>("spell_crates_carried");
     RegisterSpellScript<TheUltrasonicScrewdriver>("spell_ultrasonic_screwdriver");
+    RegisterSpellScript<BlowCenarionHorn>("spell_blow_cenarion_horn");
+    RegisterSpellScript<SeaforiumDepthChargeExplosion>("spell_seaforium_depth_charge_explosion");
 }

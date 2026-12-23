@@ -39,6 +39,7 @@
 #include "Maps/MapPersistentStateMgr.h"
 #include "Vmap/VMapFactory.h"
 #include "MotionGenerators/MoveMap.h"
+#include "MotionGenerators/TargetedMovementGenerator.h"
 #include "Calendar/Calendar.h"
 #include "Chat/Chat.h"
 #include "Weather/Weather.h"
@@ -263,17 +264,30 @@ Map::Map(uint32 id, time_t expiry, uint32 InstanceId, uint8 SpawnMode)
       m_VisibleDistance(DEFAULT_VISIBILITY_DISTANCE), m_BaseVisibleDistance(DEFAULT_VISIBILITY_DISTANCE), m_persistentState(nullptr),
       m_activeNonPlayersIter(m_activeNonPlayers.end()), m_onEventNotifiedIter(m_onEventNotifiedObjects.end()),
       i_gridExpiry(expiry), m_TerrainData(sTerrainMgr.LoadTerrain(id)),
-      i_data(nullptr), i_script_id(0), m_transportsIterator(m_transports.begin()), m_defaultLight(GetDefaultMapLight(id)), m_spawnManager(*this),
+      i_data(nullptr), i_script_id(0),
+      m_CreatureGuids(HIGHGUID_UNIT, id, InstanceId, [this](ObjectGuid const& guid) { return GetCreature(guid) != nullptr; }),
+      m_GameObjectGuids(HIGHGUID_GAMEOBJECT, id, InstanceId, [this](ObjectGuid const& guid) { return GetGameObject(guid) != nullptr; }),
+      m_DynObjectGuids(HIGHGUID_DYNAMICOBJECT, id, InstanceId, [this](ObjectGuid const& guid) { return GetDynamicObject(guid) != nullptr; }),
+      m_PetGuids(HIGHGUID_PET, id, InstanceId, [this](ObjectGuid const& guid) { return GetPet(guid) != nullptr; }),
+      m_VehicleGuids(HIGHGUID_VEHICLE, id, InstanceId, [this](ObjectGuid const& guid) { return GetCreature(guid) != nullptr; }),
+      m_transportGuids(HIGHGUID_MO_TRANSPORT, id, InstanceId, [this](ObjectGuid const& guid) { return GetTransport(guid) != nullptr; }),
+      m_transportsIterator(m_transports.begin()), m_defaultLight(GetDefaultMapLight(id)), m_spawnManager(*this),
 #ifdef ENABLE_PLAYERBOTS
       m_activeZonesTimer(0), hasRealPlayers(false), m_idleBotRoundRobinCursor(0),
 #endif
-      m_variableManager(this)
+      m_variableManager(this), m_outdoorPvpMgr(*this)
 {
     m_weatherSystem = new WeatherSystem(this);
     m_transportGuids.Set(sMapMgr.GetTransportCounter());
 }
 
 void Map::Initialize(std::mutex* mmapMutex, bool loadInstanceData /*= true*/)
+{
+    InitializeState(mmapMutex, loadInstanceData);
+    LoadInitialObjects();
+}
+
+void Map::InitializeState(std::mutex* mmapMutex, bool loadInstanceData)
 {
     m_CreatureGuids.Set(sObjectMgr.GetFirstTemporaryCreatureLowGuid());
     m_GameObjectGuids.Set(sObjectMgr.GetFirstTemporaryGameObjectLowGuid());
@@ -319,6 +333,11 @@ void Map::Initialize(std::mutex* mmapMutex, bool loadInstanceData /*= true*/)
             mmapMutex->unlock();
     }
 
+    m_outdoorPvpMgr.InitOutdoorPvP();
+}
+
+void Map::LoadInitialObjects()
+{
     sObjectMgr.LoadActiveEntities(this);
     sObjectMgr.LoadLargeEntities(this);
 
@@ -456,7 +475,7 @@ void Map::EnsureGridCreated(const GridPair& p)
 {
     if (!getNGrid(p.x_coord, p.y_coord))
     {
-        setNGrid(new NGridType(p.x_coord * MAX_NUMBER_OF_GRIDS + p.y_coord, p.x_coord, p.y_coord, i_gridExpiry, sWorld.getConfig(CONFIG_BOOL_GRID_UNLOAD)),
+        setNGrid(new NGridType(p.x_coord * MAX_NUMBER_OF_GRIDS + p.y_coord, p.x_coord, p.y_coord, i_gridExpiry, CanUnloadGrids()),
                  p.x_coord, p.y_coord);
 
         // build a linkage between this map and NGridType
@@ -516,9 +535,6 @@ bool Map::EnsureGridLoaded(const Cell& cell)
         setGridObjectDataLoaded(true, cell.GridX(), cell.GridY());
         ObjectGridLoader loader(*grid, this, cell);
         loader.LoadN();
-
-        // Add resurrectable corpses to world object list in grid
-        sObjectAccessor.AddCorpsesToGrid(GridPair(cell.GridX(), cell.GridY()), (*grid)(cell.CellX(), cell.CellY()), this);
         return true;
     }
 
@@ -544,6 +560,11 @@ void Map::ForceLoadGrid(float x, float y)
         EnsureGridLoadedAtEnter(cell);
         getNGrid(cell.GridX(), cell.GridY())->setUnloadExplicitLock(true);
     }
+}
+
+void Map::LoadGrid(float x, float y)
+{
+    EnsureGridLoadedAtEnter(Cell(MaNGOS::ComputeCellPair(x, y)));
 }
 
 void Map::CreatePlayerOnClient(Player* player)
@@ -1429,9 +1450,9 @@ void Map::Update(const uint32& t_diff)
 
     auto visitHomeCell = [&](WorldObject const* largeObj)
     {
-        CellPair p = MaNGOS::ComputeCellPair(largeObj->GetPositionX(), largeObj->GetPositionY());
+        CellPair p = MaNGOS::ComputeCellPair(largeObj->GetPositionX(), largeObj->GetPositionY()).normalize();
         Cell cell(p);
-        uint32 cell_id = (cell.GridY() * TOTAL_NUMBER_OF_CELLS_PER_MAP) + cell.GridX();
+        uint32 cell_id = (p.y_coord * TOTAL_NUMBER_OF_CELLS_PER_MAP) + p.x_coord;
         if (!isCellMarked(cell_id))
         {
             markCell(cell_id);
@@ -1446,6 +1467,32 @@ void Map::Update(const uint32& t_diff)
         }
     };
 
+    // a creature that follows, chases or keeps formation with a unit is only updated through its own cell,
+    // so visit the cells of the creatures moving after a special unit, then of those moving after them
+    std::vector<Unit const*> leaders;
+    auto visitFollowerCells = [&](WorldObject const* obj)
+    {
+        if (!obj->IsUnit() || static_cast<Unit const*>(obj)->GetFollowers().isEmpty())
+            return;
+
+        leaders.assign(1, static_cast<Unit const*>(obj));
+        for (size_t i = 0; i < leaders.size(); ++i)
+        {
+            for (auto const& ref : leaders[i]->GetFollowers())
+            {
+                Unit const* follower = &ref.getSource()->GetOwner();
+                if (!follower->IsCreature() || !follower->IsInWorld() || follower->GetMap() != this)
+                    continue;
+
+                if (std::find(leaders.begin(), leaders.end(), follower) != leaders.end())
+                    continue;
+
+                visitHomeCell(follower);
+                leaders.push_back(follower);
+            }
+        }
+    };
+
     if (sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE))
     {
         if (!m_infiniteObjects.empty())
@@ -1453,6 +1500,7 @@ void Map::Update(const uint32& t_diff)
             for (WorldObject const* infiniteObject : m_infiniteObjects)
             {
                 visitHomeCell(infiniteObject);
+                visitFollowerCells(infiniteObject);
             }
         }
 
@@ -1461,6 +1509,7 @@ void Map::Update(const uint32& t_diff)
             for (WorldObject const* largeObj : m_largeObjects)
             {
                 visitHomeCell(largeObj);
+                visitFollowerCells(largeObj);
             }
         }
 
@@ -1469,6 +1518,7 @@ void Map::Update(const uint32& t_diff)
             for (auto& waypointNpc : m_waypointingNpcs)
             {
                 visitHomeCell(waypointNpc);
+                visitFollowerCells(waypointNpc);
             }
         }
     }
@@ -1529,6 +1579,8 @@ void Map::Update(const uint32& t_diff)
     }
 
     performancePhaseStart = WorldTimer::getMSTime();
+    UpdateRollingLoots();
+
     uint64 count = PerformObjectUpdate(t_diff, objToUpdate);
     performanceObjectElapsed = WorldTimer::getMSTimeDiff(performancePhaseStart, WorldTimer::getMSTime());
     s_watchdogPhase.store(9, std::memory_order_relaxed);
@@ -1547,6 +1599,8 @@ void Map::Update(const uint32& t_diff)
     if (i_data)
         i_data->Update(t_diff);
     performanceInstanceElapsed = WorldTimer::getMSTimeDiff(performancePhaseStart, WorldTimer::getMSTime());
+
+    m_outdoorPvpMgr.Update(t_diff);
 
     // Send world objects and item update field changes
     performancePhaseStart = WorldTimer::getMSTime();
@@ -1673,6 +1727,28 @@ uint64 Map::PerformObjectUpdate(uint32 t_diff, WorldObjectUnSet& objToUpdate)
     return count;
 }
 
+// a group loot roll has to end on time, even when no player is near enough to update its loot target
+void Map::UpdateRollingLoots()
+{
+    for (auto itr = m_rollingLoots.begin(); itr != m_rollingLoots.end();)
+    {
+        WorldObject* lootTarget = GetWorldObject(*itr);
+        if (lootTarget && lootTarget->m_loot && lootTarget->m_loot->Update())
+            ++itr;
+        else
+            itr = m_rollingLoots.erase(itr);
+    }
+}
+
+// the client drops its group loot rolls when it leaves a map or the world
+void Map::ResendLootRollsTo(Player const* player)
+{
+    for (ObjectGuid const& lootTargetGuid : m_rollingLoots)
+        if (WorldObject* lootTarget = GetWorldObject(lootTargetGuid))
+            if (lootTarget->m_loot)
+                lootTarget->m_loot->ResendStartRollsTo(player);
+}
+
 void Map::Remove(Player* player, bool remove)
 {
 #ifdef ENABLE_PLAYERBOTS
@@ -1693,10 +1769,12 @@ void Map::Remove(Player* player, bool remove)
     else
         player->RemoveFromWorld();
 
-    m_objectsToClientUpdate.erase(player);
-    m_objectsToClientCreateUpdate.erase({ player , player->GetObjectGuid() });
-    m_objectsToClientMovementUpdate.erase(player);
-    m_visibilityAdded.erase(player);
+    {
+        std::lock_guard<std::mutex> guard(m_updateObjectLock);
+        m_objectsToClientUpdate.erase(player);
+        m_objectsToClientCreateUpdate.erase({ player , player->GetObjectGuid() });
+        m_objectsToClientMovementUpdate.erase(player);
+    }
 
     // this may be called during Map::Update
     // after decrement+unlink, ++m_mapRefIter will continue correctly
@@ -1733,11 +1811,7 @@ void Map::Remove(Player* player, bool remove)
     RemoveFromGrid(player, grid, cell);
 
     SendRemoveInfinite(player); // TODO: Shouldnt send?
-    AddUpdateRemoveObject(player->GetClientGuidsIAmAt(), player->GetObjectGuid());
-    for (auto& clientGuid : player->GetClientGuidsIAmAt())
-        if (Player* client = GetPlayer(clientGuid))
-            client->RemoveAtClient(player, true);
-    player->GetClientGuidsIAmAt().clear();
+    player->ScheduleOutOfRangeOnClientsIAmAt();
 
     player->ResetMap();
     if (remove)
@@ -1777,22 +1851,20 @@ void Map::Remove(T* obj, bool remove)
     else
         obj->RemoveFromWorld();
 
-    m_objectsToClientUpdate.erase(obj);
-    m_objectsToClientCreateUpdate.erase({ obj, obj->GetObjectGuid() });
-    m_objectsToClientMovementUpdate.erase(obj);
-    m_visibilityAdded.erase(obj);
+    {
+        std::lock_guard<std::mutex> guard(m_updateObjectLock);
+        m_objectsToClientUpdate.erase(obj);
+        m_objectsToClientCreateUpdate.erase({ obj, obj->GetObjectGuid() });
+        m_objectsToClientMovementUpdate.erase(obj);
+    }
 
-    if constexpr (std::is_same_v<T, Unit>)
+    if constexpr (std::is_base_of_v<Unit, T>)
         m_waypointingNpcs.erase(obj);
 
     if (gridLoaded)
         RemoveFromGrid(obj, grid, cell);
 
-    AddUpdateRemoveObject(obj->GetClientGuidsIAmAt(), obj->GetObjectGuid());
-    for (auto& clientGuid : obj->GetClientGuidsIAmAt())
-        if (Player* client = GetPlayer(clientGuid))
-            client->RemoveAtClient(obj, true);
-    obj->GetClientGuidsIAmAt().clear();
+    obj->ScheduleOutOfRangeOnClientsIAmAt();
 
     RememberRemovedObject(obj->GetObjectGuid());
 
@@ -2002,6 +2074,7 @@ bool Map::CreatureRespawnRelocation(Creature* c)
     // teleport it to respawn point (like normal respawn if player see)
     if (CreatureCellRelocation(c, resp_cell))
     {
+        c->InterruptMoving();
         c->Relocate(resp_x, resp_y, resp_z, resp_o);
         c->GetMotionMaster()->Initialize();                 // prevent possible problems with default move generators
         c->OnRelocated();
@@ -2070,6 +2143,11 @@ void Map::UnloadAll(bool pForce)
         ++i;
         UnloadGrid(grid.getX(), grid.getY(), pForce);       // deletes the grid and removes it from the GridRefManager
     }
+}
+
+bool Map::CanUnloadGrids() const
+{
+    return sWorld.getConfig(CONFIG_BOOL_GRID_UNLOAD);
 }
 
 MapDifficultyEntry const* Map::GetMapDifficulty() const
@@ -2212,35 +2290,12 @@ const char* Map::GetMapName() const
     return i_mapEntry ? i_mapEntry->name[sWorld.GetDefaultDbcLocale()] : "UNNAMEDMAP\x0";
 }
 
-void Map::UpdateObjectVisibility(WorldObject* obj, Cell cell, const CellPair& cellpair)
-{
-    cell.SetNoCreate();
-    MaNGOS::VisibleChangesNotifier notifier(*obj);
-    TypeContainerVisitor<MaNGOS::VisibleChangesNotifier, WorldTypeMapContainer > player_notifier(notifier);
-    cell.Visit(cellpair, player_notifier, *this, *obj, obj->GetVisibilityData().GetVisibilityDistance());
-    for (auto guid : notifier.GetUnvisitedGuids())
-    {
-        if (Player* player = GetPlayer(guid))
-        {
-#ifdef ENABLE_PLAYERBOTS
-            if (sPlayerbotAIConfig.disableBotOptimizations || player->isRealPlayer())
-#endif
-            {
-                UpdateData data;
-                player->UpdateVisibilityOf(player->GetCamera().GetBody(), obj, data);
-                data.SendData(*player->GetSession()); // TODO: This is meant to be done in next broadcast, not immediately
-            }
-        }
-    }
-}
-
 void Map::SendInitBeforeGrid(Player* player, UpdateData& updateData) const
 {
     // attach to player data current transport data
     if (GenericTransport* transport = player->GetTransport())
     {
-        player->AddAtClient(transport);
-        transport->BuildCreateUpdateBlockForPlayer(updateData, player);
+        player->CreateAtClient(transport, updateData);
         transport->SpawnPassengersIfDespawned();
     }
 }
@@ -2257,12 +2312,7 @@ void Map::SendInitSelf(Player* player, UpdateData& updateData) const
             if (player != passenger)
             {
                 if (!player->HasAtClient(passenger) && passenger->isVisibleForInState(player, player, false))
-                {
-                    player->AddAtClient(passenger);
-                    passenger->BuildCreateUpdateBlockForPlayer(updateData, player);
-                    if (passenger->IsUnit())
-                        updateData.AddAfterCreatePacket(Player::BuildAurasForTarget(static_cast<Unit const*>(passenger)));
-                }
+                    player->CreateAtClient(passenger, updateData);
             }
         }
     }
@@ -2280,10 +2330,7 @@ void Map::SendInitInfiniteObjects(Player* player, UpdateData& updateData) const
     {
         // send data for current transport in other place - if player is on transport, already sent in init self
         if (i->GetMapId() == i_id && !player->HasAtClient(i) && i->InSamePhase(player))
-        {
-            player->AddAtClient(i);
-            i->BuildCreateUpdateBlockForPlayer(updateData, player);
-        }
+            player->CreateAtClient(i, updateData);
     }
 }
 
@@ -2298,16 +2345,13 @@ void Map::SendRemoveInfinite(Player* player) const
     for (auto i : m_infiniteObjects)
     {
         if (i->GetMapId() != i_id && player->HasAtClient(i))
-        {
-            i->BuildOutOfRangeUpdateBlock(updateData);
-            player->RemoveAtClient(i);
-        }
+            player->RemoveAtClient(i, updateData);
     }
 
     updateData.SendData(*player->GetSession());
 }
 
-void Map::UpdateInfinite(Player& player, UpdateData& updateData, GuidSet& clientGUIDs, WorldObjectSet& visibleNow) const
+void Map::UpdateInfinite(Player& player) const
 {
     for (auto i : m_infiniteObjects)
     {
@@ -2316,17 +2360,10 @@ void Map::UpdateInfinite(Player& player, UpdateData& updateData, GuidSet& client
             if (player.HasAtClient(i))
             {
                 if (!player.InSamePhase(i))
-                {
-                    i->BuildOutOfRangeUpdateBlock(updateData);
-                    player.RemoveAtClient(i);
-                }
+                    player.ScheduleOutOfRange(i);
             }
             else if (player.InSamePhase(i))
-            {
-                player.AddAtClient(i);
-                i->BuildCreateUpdateBlockForPlayer(updateData, &player);
-                visibleNow.insert(i);
-            }
+                player.ScheduleCreate(i);
         }
     }
 }
@@ -2984,7 +3021,10 @@ BattleGroundMap::~BattleGroundMap()
 
 void BattleGroundMap::Initialize(std::mutex* mmapMutex, bool)
 {
-    Map::Initialize(mmapMutex, false);
+    InitializeState(mmapMutex, false);
+    // the battleground sets its events before its objects load: each of them takes the spawn state of its event
+    m_bg->Reset();
+    LoadInitialObjects();
 }
 
 void BattleGroundMap::Update(const uint32& diff)
@@ -3054,6 +3094,11 @@ void BattleGroundMap::Remove(Player* player, bool remove)
 {
     DETAIL_FILTER_LOG(LOG_FILTER_PLAYER_MOVES, "MAP: Removing player '%s' from bg '%u' of map '%s' before relocating to other map", player->GetName(), GetInstanceId(), GetMapName());
     Map::Remove(player, remove);
+
+    // The stun of the battleground end stays on the map: out of the world, it ends without a packet, and the client resets the
+    // movement of its player at the map change
+    if (!remove && !player->HasAuraType(SPELL_AURA_MOD_STUN))
+        player->SetStunned(false);
 }
 
 void BattleGroundMap::SetUnload()
@@ -3112,7 +3157,7 @@ bool Map::StartEvent(uint32 eventId, Object* source, Object* target, bool isStar
         if (IsBattleGroundOrArena())
             bg = static_cast<BattleGroundMap*>(this)->GetBG();
         else // Use the go, because GOs don't move
-            opvp = sOutdoorPvPMgr.GetScript(zoneId);
+            opvp = m_outdoorPvpMgr.GetScript(zoneId);
 
         if (bg && bg->HandleEvent(eventId, source, target))
             return true;
@@ -3371,51 +3416,41 @@ WorldObject* Map::GetWorldObject(ObjectGuid guid)
     return nullptr;
 }
 
-void Map::UpdateVisibility(UpdateDataMapType& update_players)
+void Map::UpdateVisibility()
 {
-    // newly created npcs are done every tick
-    std::unordered_set<Object*> visited;
+    // objects added or changed in a way that matters for visibility are checked at every tick,
+    // moved objects every 1200 ms, large and gigantic objects every 2400 ms
+    m_visibilityCheckedObjects.clear();
+    auto check = [this](Object* obj)
     {
-        std::set<std::pair<Object*, ObjectGuid>> createObjects;
+        m_visibilityCheckedObjects.emplace_back(obj->isType(TYPEMASK_WORLDOBJECT) ? static_cast<WorldObject*>(obj)->GetCarrierDepth() : 0, obj);
+    };
+
+    {
+        std::lock_guard<std::mutex> guard(m_updateObjectLock);
+        for (auto& createObj : m_objectsToClientCreateUpdate)
+            check(createObj.first);
+        m_objectsToClientCreateUpdate.clear();
+
+        if (m_clientUpdateTick % 3 == 0)
         {
-            std::lock_guard<std::mutex> guard(m_updateObjectLock);
-            createObjects.swap(m_objectsToClientCreateUpdate);
-        }
-        for (auto& createObj : createObjects)
-        {
-            createObj.first->UpdateVisibility(update_players);
-            visited.insert(createObj.first);
+            for (Object* movedObj : m_objectsToClientMovementUpdate)
+                check(movedObj);
+            m_objectsToClientMovementUpdate.clear();
         }
     }
 
-    if (m_clientUpdateTick % 3 == 0) // every 1200ms update vis on moved objects
-    {
-        std::set<Object*> movementObjects;
-        {
-            std::lock_guard<std::mutex> guard(m_updateObjectLock);
-            movementObjects.swap(m_objectsToClientMovementUpdate);
-        }
-        for (auto& movObj : movementObjects)
-        {
-            if (visited.find(movObj) == visited.end())
-            {
-                movObj->UpdateVisibility(update_players);
-                visited.insert(movObj);
-            }
-        }
-    }
-
-    if (m_clientUpdateTick % 6 == 0) // every 2400ms update vis on large and gigantic objects
-    {
+    if (m_clientUpdateTick % 6 == 0)
         for (WorldObject* largeObj : m_largeObjects)
-        {
-            if (visited.find(largeObj) == visited.end())
-            {
-                largeObj->UpdateVisibility(update_players);
-                visited.insert(largeObj);
-            }
-        }
-    }
+            check(largeObj);
+
+    // each object once, a transport or a vehicle before its passengers: a passenger of a vehicle is seen only once its
+    // vehicle is
+    std::sort(m_visibilityCheckedObjects.begin(), m_visibilityCheckedObjects.end());
+    m_visibilityCheckedObjects.erase(std::unique(m_visibilityCheckedObjects.begin(), m_visibilityCheckedObjects.end()), m_visibilityCheckedObjects.end());
+
+    for (auto const& checked : m_visibilityCheckedObjects)
+        checked.second->UpdateVisibility();
 
     // every 400ms vs every 2000ms
     if (IsBattleGroundOrArena() ? IsUpdateObjectTick() : IsStealthTick())
@@ -3432,129 +3467,38 @@ void Map::UpdateVisibility(UpdateDataMapType& update_players)
     }
 }
 
+// Client update tick: the visibility of all the clients is decided first, then the values and the view changes are
+// written, one SMSG_UPDATE_OBJECT per client, split only when too large
 void Map::SendObjectUpdates()
 {
-    const uint32 updateStart = WorldTimer::getMSTime();
-    uint32 deliveryMs = 0;
-    std::set<Object*> objectsToUpdate;
+    // 1. Which objects enter and leave the view of each client. What the clients have changes, nothing is written yet.
+    UpdateVisibility();
+
+    // 2. The changed values of each object, for the clients that have it: neither those that lost it nor those it is
+    //    created at, whose creation carries all the values. The field marks are cleared.
+    std::set<Object*> changedObjects;
     {
         std::lock_guard<std::mutex> guard(m_updateObjectLock);
-        objectsToUpdate.swap(m_objectsToClientUpdate);
+        std::swap(changedObjects, m_objectsToClientUpdate);
+    }
+    for (Object* obj : changedObjects)
+        obj->BuildUpdateData();
+
+    // 3. For each client the out of range block, at the head of its packet, and the creations; then the packet is sent
+    for (MapRefManager::iterator itr = m_mapRefManager.begin(); itr != m_mapRefManager.end(); ++itr)
+    {
+        Player* player = itr->getSource();
+        player->WriteViewChanges(player->GetClientUpdate(), &m_clientUpdateTickData);
+        player->SendClientUpdate();
     }
 
-    std::vector<std::unique_ptr<UpdateDataMapType>> parallelUpdates;
-    UpdateDataMapType sequentialUpdates;
-    uint32 const chunkSize = sWorld.getConfig(CONFIG_UINT32_MAP_VISIBILITY_CHUNK_SIZE);
-    MapUpdater& updater = sMapMgr.GetObjectUpdater();
-
-    if (IsContinent() && updater.activated() && objectsToUpdate.size() >= chunkSize)
-    {
-        size_t const chunkCount = (objectsToUpdate.size() + chunkSize - 1) / chunkSize;
-        parallelUpdates.reserve(chunkCount);
-        MapUpdateTaskGroup taskGroup;
-
-        std::vector<Object*> chunk;
-        chunk.reserve(chunkSize);
-        for (Object* object : objectsToUpdate)
-        {
-            chunk.push_back(object);
-            if (chunk.size() == chunkSize)
-            {
-                parallelUpdates.emplace_back(std::make_unique<UpdateDataMapType>());
-                taskGroup.Add();
-                updater.schedule_update(new ObjectUpdateBuildWorker(std::move(chunk), *parallelUpdates.back(), taskGroup, updater));
-                chunk.clear();
-                chunk.reserve(chunkSize);
-            }
-        }
-
-        if (!chunk.empty())
-        {
-            parallelUpdates.emplace_back(std::make_unique<UpdateDataMapType>());
-            taskGroup.Add();
-            updater.schedule_update(new ObjectUpdateBuildWorker(std::move(chunk), *parallelUpdates.back(), taskGroup, updater));
-        }
-
-        taskGroup.Wait("object update packets");
-    }
-    else
-        for (Object* object : objectsToUpdate)
-            object->BuildUpdateData(sequentialUpdates);
-
-    const uint32 buildMs = WorldTimer::getMSTimeDiff(updateStart, WorldTimer::getMSTime());
-    auto sendUpdates = [&deliveryMs](UpdateDataMapType& updates)
-    {
-        const uint32 sendStart = WorldTimer::getMSTime();
-        for (auto& updatePlayer : updates)
-            updatePlayer.second.SendData(*updatePlayer.first->GetSession());
-        deliveryMs += WorldTimer::getMSTimeDiff(sendStart, WorldTimer::getMSTime());
-    };
-
-    sendUpdates(sequentialUpdates);
-    for (auto& updates : parallelUpdates)
-        sendUpdates(*updates);
-
-    UpdateDataMapType visibilityUpdates;
-    UpdateVisibility(visibilityUpdates);
-
-    {
-        std::unordered_map<Object*, PlayerSet> visibilityAdded;
-        {
-            std::lock_guard<std::mutex> guard(m_updateObjectLock);
-            visibilityAdded.swap(m_visibilityAdded);
-        }
-
-        for (auto& visData : visibilityAdded)
-        {
-            for (Player* player : visData.second)
-                visData.first->BuildCreateDataForPlayer(player, visibilityUpdates, false);
-
-            if (!visData.second.empty() && visData.first->IsUnit())
-            {
-                WorldPacket packet = Player::BuildAurasForTarget(static_cast<Unit const*>(visData.first));
-                for (Player* player : visData.second)
-                {
-                    auto updateData = visibilityUpdates.find(player);
-                    if (updateData == visibilityUpdates.end())
-                        continue;
-
-                    updateData->second.AddAfterCreatePacket(packet);
-                }
-            }
-
-            visData.first->SetItsNewObject(false);
-        }
-    }
-
-    {
-        std::vector<std::pair<GuidSet, ObjectGuid>> removeObjects;
-        {
-            std::lock_guard<std::mutex> guard(m_updateObjectLock);
-            removeObjects.swap(m_objectsToClientRemove);
-        }
-
-        for (auto& removeObj : removeObjects)
-        {
-            for (ObjectGuid clientImAt : removeObj.first)
-            {
-                if (Player* player = GetPlayer(clientImAt))
-                    Object::BuildOutOfRangeDataForPlayer(player, visibilityUpdates, removeObj.second);
-            }
-        }
-    }
-
-    sendUpdates(visibilityUpdates);
-    const uint32 finished = WorldTimer::getMSTime();
-    const uint32 totalMs = WorldTimer::getMSTimeDiff(updateStart, finished);
-    static thread_local uint32 lastDetail = 0;
-    if (sWorld.getConfig(CONFIG_BOOL_PERFORMANCE_LOG_ENABLED) && totalMs >= 50 &&
-        WorldTimer::getMSTimeDiff(lastDetail, finished) >= 5000)
-    {
-        lastDetail = finished;
-        sLog.outPerformance("SLOW_OBJECT_UPDATES map=%u instance=%u total=%u ms objects=%u build_wait=%u ms visibility=%u ms delivery=%u ms recipients=%u",
-            GetId(), GetInstanceId(), totalMs, static_cast<uint32>(objectsToUpdate.size()), buildMs,
-            totalMs >= buildMs + deliveryMs ? totalMs - buildMs - deliveryMs : 0, deliveryMs, static_cast<uint32>(visibilityUpdates.size()));
-    }
+    // an object added to the map stays new until the end of its first visibility check or until its values are written:
+    // the clients it is created at meanwhile get UPDATETYPE_CREATE_OBJECT2, the creation of an object that appears
+    for (auto const& checked : m_visibilityCheckedObjects)
+        checked.second->SetItsNewObject(false);
+    m_clientUpdateTickData.aurasPacketIndexes.clear();
+    m_clientUpdateTickData.aurasPackets.clear();
+    m_visibilityCheckedObjects.clear();
 }
 
 Creature* Map::GetCreature(uint32 dbguid) const
@@ -3677,30 +3621,6 @@ void Map::RemoveStringIdObject(uint32 stringId, WorldObject* obj)
         data.gameobjects.erase(std::remove(data.gameobjects.begin(), data.gameobjects.end(), static_cast<GameObject*>(obj)), data.gameobjects.end());
 }
 
-void Map::AddUpdateRemoveObject(GuidSet& visible, ObjectGuid guid)
-{
-    std::lock_guard<std::mutex> guard(m_updateObjectLock);
-    m_objectsToClientRemove.emplace_back(visible, guid);
-}
-
-void Map::AddUpdateRemoveObject(GuidSet&& visible, ObjectGuid guid)
-{
-    std::lock_guard<std::mutex> guard(m_updateObjectLock);
-    m_objectsToClientRemove.emplace_back(std::move(visible), guid);
-}
-
-void Map::AddCreateAtClientObject(Player* player, Object* obj)
-{
-    std::lock_guard<std::mutex> guard(m_updateObjectLock);
-    m_visibilityAdded[obj].insert(player);
-}
-
-void Map::AddCreateAtClientObjects(PlayerSet const& players, Object* obj)
-{
-    std::lock_guard<std::mutex> guard(m_updateObjectLock);
-    m_visibilityAdded[obj].insert(players.begin(), players.end());
-}
-
 void Map::AddCameraToWorld(WorldObject* obj)
 {
     CellPair p = MaNGOS::ComputeCellPair(obj->GetPositionX(), obj->GetPositionY());
@@ -3709,23 +3629,24 @@ void Map::AddCameraToWorld(WorldObject* obj)
     obj->GetViewPoint().Event_AddedToWorld(&(*grid)(cell.CellX(), cell.CellY()), nullptr);
 }
 
-uint32 Map::GenerateLocalLowGuid(HighGuid guidhigh)
+uint32 Map::GenerateLocalLowGuid(HighGuid guidhigh, uint32 entry /*= 0*/)
 {
-    // TODO: for map local guid counters possible force reload map instead shutdown server at guid counter overflow
+    // Creature, gameobject and pet counters wrap around instead of running out (see MapGuidAllocator);
+    // vehicles and transports are unchanged
     switch (guidhigh)
     {
         case HIGHGUID_UNIT:
-            return m_CreatureGuids.Generate();
+            return m_CreatureGuids.Generate(entry);
         case HIGHGUID_GAMEOBJECT:
-            return m_GameObjectGuids.Generate();
+            return m_GameObjectGuids.Generate(entry);
         case HIGHGUID_DYNAMICOBJECT:
-            return m_DynObjectGuids.Generate();
+            return m_DynObjectGuids.Generate(entry);
         case HIGHGUID_PET:
-            return m_PetGuids.Generate();
+            return m_PetGuids.Generate(entry);
         case HIGHGUID_VEHICLE:
-            return m_VehicleGuids.Generate();
+            return m_VehicleGuids.Generate(entry);
         case HIGHGUID_MO_TRANSPORT:
-            return m_transportGuids.Generate();
+            return m_transportGuids.Generate(entry);
         default:
             MANGOS_ASSERT(false);
             return 0;

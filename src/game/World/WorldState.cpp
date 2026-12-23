@@ -27,6 +27,11 @@
 #include <map>
 #include <World/WorldStateDefines.h>
 #include "AI/ScriptDevAI/scripts/world/scourge_invasion.h"
+#include "OutdoorPvP/OutdoorPvPEP.h"
+#include "OutdoorPvP/OutdoorPvPSI.h"
+#include "OutdoorPvP/OutdoorPvPZM.h"
+#include "OutdoorPvP/OutdoorPvPTF.h"
+#include "OutdoorPvP/OutdoorPvPHP.h"
 
 enum
 {
@@ -109,7 +114,7 @@ std::vector<std::pair<WorldStateID, uint32>> aqWorldStateTotalsMap =
     {WORLD_STATE_AQ_RUNECLOTH_BANDAGE_TOTAL, 200000},
 };
 
-WorldState::WorldState() : m_emeraldDragonsState(0xF), m_emeraldDragonsTimer(0), m_emeraldDragonsChosenPositions(4, 0), m_isMagtheridonHeadSpawnedHorde(false), m_isMagtheridonHeadSpawnedAlliance(false),
+WorldState::WorldState() : m_emeraldDragonsState(0xF), m_emeraldDragonsRespawnTime(), m_emeraldDragonsChosenPositions(4, 0), m_isMagtheridonHeadSpawnedHorde(false), m_isMagtheridonHeadSpawnedAlliance(false),
     m_adalSongOfBattleTimer(0), m_expansion(EXPANSION_WOTLK), m_highlordKruulSpawned(false), m_highlordKruulTimer(0), m_highlordKruulChosenPosition(0)
 {
     m_transportStates[GROMGOL_UNDERCITY]    = GROMGOLUC_EVENT_1;
@@ -143,19 +148,18 @@ void WorldState::Load()
             {
                 case SAVE_ID_EMERALD_DRAGONS:
                 {
-                    auto curTime = World::GetCurrentClockTime();
-                    uint64 respawnTime;
+                    uint64 respawnTime = 0;
                     if (data.size())
                     {
-                        loadStream >> m_emeraldDragonsState >> respawnTime;
+                        uint32 state = 0xF;
+                        loadStream >> state >> respawnTime;
+                        m_emeraldDragonsState = (uint8)state; // done so that it reads an int, not a char
                         for (uint32 i = 0; i < 4; ++i)
                             loadStream >> m_emeraldDragonsChosenPositions[i];
-                        if (respawnTime)
-                        {
-                            TimePoint respawnTimePoint = std::chrono::time_point_cast<std::chrono::milliseconds>(Clock::from_time_t(respawnTime));
-                            m_emeraldDragonsTimer = std::chrono::duration_cast<std::chrono::milliseconds>(respawnTimePoint - curTime).count();
-                        }
-                        else m_emeraldDragonsTimer = 0;
+                        // the respawn time only counts while all four dragons are dead
+                        if (respawnTime && m_emeraldDragonsState == 0xF)
+                            m_emeraldDragonsRespawnTime = std::chrono::time_point_cast<std::chrono::milliseconds>(Clock::from_time_t(respawnTime));
+                        else m_emeraldDragonsRespawnTime = TimePoint();
                     }
                     break;
                 }
@@ -303,6 +307,8 @@ void WorldState::Load()
         StartScourgeInvasion(false);
         HandleDefendedZones();
     }
+    // while the respawn time runs, all four dragons stay dead
+    if (m_emeraldDragonsRespawnTime == TimePoint())
     RespawnEmeraldDragons();
     StartSunsReachPhase(true);
     StartSunwellGatePhase();
@@ -317,12 +323,8 @@ void WorldState::Save(SaveIds saveId)
         case SAVE_ID_EMERALD_DRAGONS:
         {
             uint64 time;
-            if (m_emeraldDragonsTimer)
-            {
-                auto curTime = World::GetCurrentClockTime();
-                auto respawnTime = std::chrono::milliseconds(m_emeraldDragonsTimer) + curTime;
-                time = uint64(Clock::to_time_t(respawnTime));
-            }
+            if (m_emeraldDragonsRespawnTime != TimePoint())
+                time = uint64(Clock::to_time_t(m_emeraldDragonsRespawnTime));
             else time = 0;
             std::string dragonsData = std::to_string(m_emeraldDragonsState) + " " + std::to_string(time);
             for (uint32 i = 0; i < 4; ++i)
@@ -499,6 +501,63 @@ void WorldState::HandlePlayerEnterZone(Player* player, uint32 zoneId)
         default:
             break;
     }
+
+    switch (zoneId)
+    {
+        case ZONE_ID_TEMPLE_OF_AQ:
+        case ZONE_ID_RUINS_OF_AQ:
+        case ZONE_ID_GATES_OF_AQ:
+        case ZONE_ID_STRATHOLME:
+        case ZONE_ID_SCHOLOMANCE:
+        case ZONE_ID_HELLFIRE_RAMPARTS:
+        case ZONE_ID_HELLFIRE_CITADEL:
+        case ZONE_ID_BLOOD_FURNACE:
+        case ZONE_ID_SHATTERED_HALLS:
+        case ZONE_ID_STEAMVAULT:
+        case ZONE_ID_UNDERBOG:
+        case ZONE_ID_SLAVE_PENS:
+        case ZONE_ID_SHADOW_LABYRINTH:
+        case ZONE_ID_AUCHENAI_CRYPTS:
+        case ZONE_ID_SETHEKK_HALLS:
+        case ZONE_ID_MANA_TOMBS:
+        {
+            std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+            m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId].push_back(player->GetObjectGuid());
+
+            switch (zoneId) // so that we keep the mutex lock
+            {
+                case ZONE_ID_TEMPLE_OF_AQ:
+                case ZONE_ID_RUINS_OF_AQ:
+                case ZONE_ID_GATES_OF_AQ:
+                    OutdoorPvPSI::BuffPlayer(player, m_outdoorPvpStateData.silithusZoneOwner);
+                    break;
+                case ZONE_ID_STRATHOLME:
+                case ZONE_ID_SCHOLOMANCE:
+                    OutdoorPvPEP::BuffPlayer(player, m_outdoorPvpStateData.eplTowersAlliance, m_outdoorPvpStateData.eplTowersHorde);
+                    break;
+                case ZONE_ID_HELLFIRE_RAMPARTS:
+                case ZONE_ID_HELLFIRE_CITADEL:
+                case ZONE_ID_BLOOD_FURNACE:
+                case ZONE_ID_SHATTERED_HALLS:
+                    OutdoorPvPHP::BuffPlayer(player, m_outdoorPvpStateData.hellfireZoneOwner);
+                    break;
+                case ZONE_ID_STEAMVAULT:
+                case ZONE_ID_UNDERBOG:
+                case ZONE_ID_SLAVE_PENS:
+                    OutdoorPvPZM::BuffPlayer(player, m_outdoorPvpStateData.zangarGraveyardOwner);
+                    break;
+                case ZONE_ID_SHADOW_LABYRINTH:
+                case ZONE_ID_AUCHENAI_CRYPTS:
+                case ZONE_ID_SETHEKK_HALLS:
+                case ZONE_ID_MANA_TOMBS:
+                    OutdoorPvPTF::BuffPlayer(player, m_outdoorPvpStateData.terokkarZoneOwner);
+                    break;
+            }
+
+            break;
+        }
+    }
+
     if (IsHolidayActive(HOLIDAY_FIRE_FESTIVAL)) // On midsummer starting, players can end up without buff but with bonfire in zone - keeping like this for simplicity and optimization
     {
         if (player->GetMap()->IsContinent())
@@ -581,6 +640,64 @@ void WorldState::HandlePlayerLeaveZone(Player* player, uint32 zoneId)
         default:
             break;
     }
+
+    switch (zoneId)
+    {
+        case ZONE_ID_TEMPLE_OF_AQ:
+        case ZONE_ID_RUINS_OF_AQ:
+        case ZONE_ID_GATES_OF_AQ:
+        case ZONE_ID_STRATHOLME:
+        case ZONE_ID_SCHOLOMANCE:
+        case ZONE_ID_HELLFIRE_RAMPARTS:
+        case ZONE_ID_HELLFIRE_CITADEL:
+        case ZONE_ID_BLOOD_FURNACE:
+        case ZONE_ID_SHATTERED_HALLS:
+        case ZONE_ID_STEAMVAULT:
+        case ZONE_ID_UNDERBOG:
+        case ZONE_ID_SLAVE_PENS:
+        case ZONE_ID_SHADOW_LABYRINTH:
+        case ZONE_ID_AUCHENAI_CRYPTS:
+        case ZONE_ID_SETHEKK_HALLS:
+        case ZONE_ID_MANA_TOMBS:
+        {
+            std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+            auto position = std::find(m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId].begin(), m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId].end(), player->GetObjectGuid());
+            if (position != m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId].end())
+                m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId].erase(position);
+
+            switch (zoneId) // so that we keep the mutex lock
+            {
+                case ZONE_ID_TEMPLE_OF_AQ:
+                case ZONE_ID_RUINS_OF_AQ:
+                case ZONE_ID_GATES_OF_AQ:
+                    OutdoorPvPSI::UnBuffPlayer(player);
+                    break;
+                case ZONE_ID_STRATHOLME:
+                case ZONE_ID_SCHOLOMANCE:
+                    OutdoorPvPEP::UnBuffPlayer(player);
+                    break;
+                case ZONE_ID_HELLFIRE_RAMPARTS:
+                case ZONE_ID_HELLFIRE_CITADEL:
+                case ZONE_ID_BLOOD_FURNACE:
+                case ZONE_ID_SHATTERED_HALLS:
+                    OutdoorPvPHP::UnBuffPlayer(player);
+                    break;
+                case ZONE_ID_STEAMVAULT:
+                case ZONE_ID_UNDERBOG:
+                case ZONE_ID_SLAVE_PENS:
+                    OutdoorPvPZM::UnBuffPlayer(player);
+                    break;
+                case ZONE_ID_SHADOW_LABYRINTH:
+                case ZONE_ID_AUCHENAI_CRYPTS:
+                case ZONE_ID_SETHEKK_HALLS:
+                case ZONE_ID_MANA_TOMBS:
+                    OutdoorPvPTF::UnBuffPlayer(player);
+                    break;
+            }
+            break;
+        }
+    }
+
     if (IsHolidayActive(HOLIDAY_FIRE_FESTIVAL))
     {
         if (!player->IsInWorld() || player->GetMap()->IsContinent())
@@ -761,7 +878,7 @@ void WorldState::HandleExternalEvent(uint32 eventId, uint32 param)
             }
             m_emeraldDragonsState |= 1 << bossId;
             if (m_emeraldDragonsState == 0xF)
-                m_emeraldDragonsTimer = 30 * HOUR * IN_MILLISECONDS;
+                m_emeraldDragonsRespawnTime = World::GetCurrentClockTime() + std::chrono::milliseconds(30 * HOUR * IN_MILLISECONDS);
             Save(SAVE_ID_EMERALD_DRAGONS); // save to DB right away
             break;
         }
@@ -800,15 +917,11 @@ void WorldState::Update(const uint32 diff)
         else m_adalSongOfBattleTimer -= diff;
     }
 
-    if (m_emeraldDragonsTimer)
+    if (m_emeraldDragonsRespawnTime != TimePoint() && m_emeraldDragonsRespawnTime <= World::GetCurrentClockTime())
     {
-        if (m_emeraldDragonsTimer <= diff)
-        {
-            m_emeraldDragonsTimer = 0;
+        m_emeraldDragonsRespawnTime = TimePoint();
             RespawnEmeraldDragons();
         }
-        else m_emeraldDragonsTimer -= diff;
-    }
 
     if (m_aqData.m_timer)
     {
@@ -929,6 +1042,175 @@ static uint32 pathIds[4] =
     1,0,0,0
 };
 
+void WorldState::SetEplTowerData(uint8 towersHorde, uint8 towersAlliance)
+{
+    std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+    Team affectedTeam = towersHorde != m_outdoorPvpStateData.eplTowersHorde ? HORDE : ALLIANCE;
+
+    m_outdoorPvpStateData.eplTowersHorde = towersHorde;
+    m_outdoorPvpStateData.eplTowersAlliance = towersAlliance;
+
+    uint32 zoneArray[] = { ZONE_ID_STRATHOLME, ZONE_ID_SCHOLOMANCE };
+
+    for (uint32 zoneId : zoneArray)
+    {
+        for (ObjectGuid& guid : m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId])
+        {
+            if (Player* player = sObjectMgr.GetPlayer(guid))
+            {
+                if (affectedTeam == ALLIANCE && player->GetTeam() == ALLIANCE)
+                {
+                    player->GetMap()->GetMessager().AddMessage([guid, towersHorde, towersAlliance](Map* map) -> void {
+                        if (Player* player = map->GetPlayer(guid))
+                        {
+                            OutdoorPvPEP::UnBuffPlayer(player);
+                            OutdoorPvPEP::BuffPlayer(player, towersAlliance, towersHorde);
+                        }
+                    });
+                }
+                if (affectedTeam == HORDE && player->GetTeam() == HORDE)
+                {
+                    player->GetMap()->GetMessager().AddMessage([guid, towersHorde, towersAlliance](Map* map) -> void {
+                        if (Player* player = map->GetPlayer(guid))
+                        {
+                            OutdoorPvPEP::UnBuffPlayer(player);
+                            OutdoorPvPEP::BuffPlayer(player, towersAlliance, towersHorde);
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+void WorldState::SetSilithusZoneOwner(Team zoneOwner)
+{
+    std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+    m_outdoorPvpStateData.silithusZoneOwner = zoneOwner;
+
+    uint32 zoneArray[] = {ZONE_ID_TEMPLE_OF_AQ, ZONE_ID_RUINS_OF_AQ, ZONE_ID_GATES_OF_AQ};
+
+    for (uint32 zoneId : zoneArray)
+    {
+        for (ObjectGuid& guid : m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId])
+        {
+            if (Player* player = sObjectMgr.GetPlayer(guid))
+            {
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPSI::UnBuffPlayer(player);
+                        OutdoorPvPSI::BuffPlayer(player, zoneOwner);
+                    }
+                });
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPSI::UnBuffPlayer(player);
+                        OutdoorPvPSI::BuffPlayer(player, zoneOwner);
+                    }
+                });
+            }
+        }
+    }
+}
+
+void WorldState::SetHellfireZoneOwner(Team zoneOwner)
+{
+    std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+    m_outdoorPvpStateData.hellfireZoneOwner = zoneOwner;
+
+    uint32 zoneArray[] = {ZONE_ID_HELLFIRE_RAMPARTS, ZONE_ID_BLOOD_FURNACE, ZONE_ID_SHATTERED_HALLS};
+
+    for (uint32 zoneId : zoneArray)
+    {
+        for (ObjectGuid& guid : m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId])
+        {
+            if (Player* player = sObjectMgr.GetPlayer(guid))
+            {
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPHP::UnBuffPlayer(player);
+                        OutdoorPvPHP::BuffPlayer(player, zoneOwner);
+                    }
+                });
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPHP::UnBuffPlayer(player);
+                        OutdoorPvPHP::BuffPlayer(player, zoneOwner);
+                    }
+                });
+            }
+        }
+    }
+}
+
+void WorldState::SetZangarmarshGraveyardOwner(Team graveyardOwner)
+{
+    std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+    m_outdoorPvpStateData.zangarGraveyardOwner = graveyardOwner;
+
+    uint32 zoneArray[] = {ZONE_ID_STEAMVAULT, ZONE_ID_UNDERBOG, ZONE_ID_SLAVE_PENS};
+
+    for (uint32 zoneId : zoneArray)
+    {
+        for (ObjectGuid& guid : m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId])
+        {
+            if (Player* player = sObjectMgr.GetPlayer(guid))
+            {
+                player->GetMap()->GetMessager().AddMessage([guid, graveyardOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPZM::UnBuffPlayer(player);
+                        OutdoorPvPZM::BuffPlayer(player, graveyardOwner);
+                    }
+                });
+                player->GetMap()->GetMessager().AddMessage([guid, graveyardOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPZM::UnBuffPlayer(player);
+                        OutdoorPvPZM::BuffPlayer(player, graveyardOwner);
+                    }
+                });
+            }
+        }
+    }
+}
+
+void WorldState::SetTerokkarZoneOwner(Team zoneOwner)
+{
+    std::lock_guard<std::mutex> guard(m_outdoorPvpStateData.outdoorPvpMutex);
+    m_outdoorPvpStateData.terokkarZoneOwner = zoneOwner;
+
+    uint32 zoneArray[] = {ZONE_ID_AUCHENAI_CRYPTS, ZONE_ID_SETHEKK_HALLS, ZONE_ID_MANA_TOMBS, ZONE_ID_SHADOW_LABYRINTH};
+
+    for (uint32 zoneId : zoneArray)
+    {
+        for (ObjectGuid& guid : m_outdoorPvpStateData.outdoorPvpZonePlayers[zoneId])
+        {
+            if (Player* player = sObjectMgr.GetPlayer(guid))
+            {
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPTF::UnBuffPlayer(player);
+                        OutdoorPvPTF::BuffPlayer(player, zoneOwner);
+                    }
+                });
+                player->GetMap()->GetMessager().AddMessage([guid, zoneOwner](Map* map) -> void {
+                    if (Player* player = map->GetPlayer(guid))
+                    {
+                        OutdoorPvPTF::UnBuffPlayer(player);
+                        OutdoorPvPTF::BuffPlayer(player, zoneOwner);
+                    }
+                });
+            }
+        }
+    }
+}
+
 bool WorldState::IsDragonSpawned(uint32 entry)
 {
     return ((1 << (entry - NPC_YSONDRE)) & m_emeraldDragonsState) == 0;
@@ -936,9 +1218,12 @@ bool WorldState::IsDragonSpawned(uint32 entry)
 
 void WorldState::RespawnEmeraldDragons()
 {
+    std::vector<uint32> ids = { NPC_YSONDRE, NPC_LETHON, NPC_EMERISS, NPC_TAERAR };
+    // a saved state with unknown bits, or positions that do not hold each dragon once, starts over
+    if (m_emeraldDragonsState > 0xF || !std::is_permutation(ids.begin(), ids.end(), m_emeraldDragonsChosenPositions.begin()))
+        m_emeraldDragonsState = 0xF;
     if (m_emeraldDragonsState == 0xF)
     {
-        std::vector<uint32> ids = { NPC_YSONDRE, NPC_LETHON, NPC_EMERISS, NPC_TAERAR };
         for (uint32 i = 3; i > 0; --i)
         {
             uint32 random = urand(0, i);
@@ -952,10 +1237,7 @@ void WorldState::RespawnEmeraldDragons()
     sMapMgr.DoForAllMapsWithMapId(0, [&](Map* map)
     {
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[0]))
-        {
-            if (Creature* duskwoodDragon = WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[0], emeraldDragonSpawns[0][0], emeraldDragonSpawns[0][1], emeraldDragonSpawns[0][2], emeraldDragonSpawns[0][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[0]), map, 1))
-                duskwoodDragon->GetMotionMaster()->MoveWaypoint(pathIds[0]);
-        }
+            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[0], emeraldDragonSpawns[0][0], emeraldDragonSpawns[0][1], emeraldDragonSpawns[0][2], emeraldDragonSpawns[0][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[0], 0, 0, false, false, 0, WAYPOINT_MOTION_TYPE), map, 1);
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[1]))
             WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[1], emeraldDragonSpawns[1][0], emeraldDragonSpawns[1][1], emeraldDragonSpawns[1][2], emeraldDragonSpawns[1][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[1]), map, 1);
     });
