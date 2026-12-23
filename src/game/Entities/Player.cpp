@@ -21522,11 +21522,11 @@ void Player::SetClientState(ObjectGuid const& guid, WorldObject* target, ClientO
 
     if (state == ClientObjectState::CREATION_PENDING || state == ClientObjectState::CREATED)
     {
-    target->AddClientIAmAt(this);
+        target->AddClientIAmAt(this);
         return;
     }
 
-        target->RemoveClientIAmAt(this);
+    target->RemoveClientIAmAt(this);
 
     // a client that loses a vehicle loses its passengers with it
     if (target->IsUnit())
@@ -21637,7 +21637,11 @@ void Player::CreateAtClient(WorldObject* target, UpdateData& data)
     if (!clientObject || clientObject->state == ClientObjectState::CREATION_PENDING)
     {
         target->BuildCreateUpdateBlockForPlayer(data, this);
-        if (target->IsUnit())
+        if (target->IsUnit()
+#ifdef ENABLE_PLAYERBOTS
+            && isRealPlayer()
+#endif
+        )
             data.AddAfterCreatePacket(BuildAurasForTarget(static_cast<Unit const*>(target)));
     }
     SetClientState(guid, target, clientObject, ClientObjectState::CREATED);
@@ -21756,6 +21760,10 @@ void Player::WriteViewChanges(UpdateData& data, ClientUpdateTick* tick)
             if (object->IsUnit())
             {
                 TakeControlAtCreation(static_cast<Unit*>(object), data);
+#ifdef ENABLE_PLAYERBOTS
+                if (!isRealPlayer())
+                    continue;
+#endif
                 Unit const* unit = static_cast<Unit const*>(object);
                 if (tick)
                 {

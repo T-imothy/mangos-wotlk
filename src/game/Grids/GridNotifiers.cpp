@@ -39,11 +39,7 @@ void VisibleNotifier::Notify()
     for (WorldObject* passenger : i_vehiclePassengers)
         i_camera.UpdateVisibilityOf(passenger);
 
-#ifdef ENABLE_PLAYERBOTS
-    if (!player.isRealPlayer())
-        return;
-#endif
-
+    // Bots also need the reverse visibility links cleaned up.
     // the objects at the client that were not met around the camera
     GuidVector notMetGuids;
     player.GetObjectsNotMetByCameraVisit(notMetGuids);

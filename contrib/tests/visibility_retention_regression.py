@@ -51,6 +51,7 @@ struct Visibility {
 using GuidVector=std::vector<ObjectGuid>;
 struct GenericTransport;
 struct WorldObject {
+    unsigned GetCarrierDepth() const {return 0;}
     GenericTransport* carrier=nullptr;
     GenericTransport* GetTransport() const { return carrier; }
     ObjectGuid guid; int type=TYPEID_UNIT; bool visible=true;
@@ -121,6 +122,9 @@ struct Player:Unit {
         guids.insert(obj->guid); obj->clients.insert(this); obj->m_clientGUIDsIAmAt.insert(guid);
     }
     void RemoveAtClient(WorldObject*,bool skipRemovalOfAt=false);
+    enum class ClientObjectState { NONE };
+    void* FindClientObject(ObjectGuid) { return nullptr; }
+    void SetClientState(ObjectGuid,WorldObject* target,void*,ClientObjectState) { RemoveAtClient(target); }
     Camera& GetCamera();
     bool IsPendingPhaseChange() const { return phase; }
     void RemovePendingPhaseChange() { phase=false; }
@@ -133,9 +137,16 @@ struct Player:Unit {
         UpdateVisibilityOf(p,obj,d);
     }
     void SendAurasForTarget(Unit*) { ++auraSends; }
+    void WritePendingAura() {
+        for (int i=0; i<1; ++i) {
+__AURA_GUARD__
+            ++auraSends;
+        }
+    }
     static WorldPacket BuildAurasForTarget(Unit const*) { return {}; }
 };
 struct Camera { Player* owner=nullptr; Player* GetOwner() { return owner; }
+    void UpdateVisibilityOf(WorldObject*) {}
     WorldObject* GetBody() { return owner; }
 };
 Camera& Player::GetCamera() { static Camera camera; camera.owner=this; return camera; }
@@ -145,6 +156,7 @@ void WorldObject::RemoveClientIAmAt(Player* player) {
 __REMOVE_AT_CLIENT__
 struct Logger { int count=0; template<class... T> void outCustomLog(T...) { ++count; } } sLog;
 struct VisibleNotifier {
+    std::vector<WorldObject*> i_vehiclePassengers;
     Camera& i_camera; GuidSet i_clientGUIDs; UpdateData& i_data;
     WorldObjectSet i_visibleNow; bool i_processSend;
     VisibleNotifier(Camera& c,UpdateData& d,bool send):i_camera(c),i_clientGUIDs(c.owner->guids),i_data(d),i_processSend(send){ c.owner->missed=c.owner->guids; }
@@ -213,8 +225,8 @@ void vehicles(bool real) {
     for(auto* obj:{&vehicle,&passenger}) { map.objects[obj->guid]=obj; p.AddAtClient(obj); }
     UpdateData data; VisibleNotifier notify(c,data,true);
     // Only the vehicle remains in the out-of-range set. The actual Wrath
-    // RemoveAtClient implementation must still remove its passenger recursively.
-    notify.i_clientGUIDs.erase(passenger.guid);
+    // SetClientState implementation must still remove its passenger recursively.
+    notify.i_clientGUIDs.erase(passenger.guid); p.missed.erase(passenger.guid);
     notify.Notify();
     require(p.guids.empty(),"Wrath vehicle removal cascades to passenger visibility");
     require(vehicle.clients.empty() && passenger.clients.empty(),"vehicle and passenger reverse links cleared");
@@ -234,6 +246,8 @@ void auraNotifications(bool real) {
     Map map; Player p; p.map=&map; p.real=real; Camera c{&p}; Creature unit;
     UpdateData data; VisibleNotifier notify(c,data,true);
     notify.i_visibleNow.insert(&unit); notify.Notify();
+    require(!p.auraSends,"auras remain deferred until view changes are written");
+    p.WritePendingAura();
 #ifdef ENABLE_PLAYERBOTS
     require(p.auraSends==(real?1:0),"Wrath aura notifications remain human-only");
 #else
@@ -268,11 +282,17 @@ def main():
         notify_src = (root/notify_path).read_text()
         history = block((root/'src/game/Maps/Map.cpp').read_text(),'void Map::RememberRemovedObject(')
     player_src = (root/'src/game/Entities/Player.cpp').read_text()
-    remove_at_client = block(player_src,'void Player::RemoveAtClient(')
+    state = block(player_src,'void Player::SetClientState(')
+    remove_at_client = ('void Player::RemoveAtClient(WorldObject* target,bool) { guids.erase(target->GetObjectGuid());\n'
+                        + state[state.index('target->RemoveClientIAmAt(this);'):])
+    view = block(player_src,'void Player::WriteViewChanges(')
+    guard = view[view.index('#ifdef ENABLE_PLAYERBOTS',view.index('TakeControlAtCreation')):view.index('                Unit const* unit')]
+    assert 'data.AddAfterCreatePacket(BuildAurasForTarget(unit))' in view
+    assert '&& isRealPlayer()' in player_src[player_src.index('void Player::TakeControlAtCreation'):player_src.index('data.AddAfterCreatePacket(BuildAurasForTarget(')]
     object_src = (root/'src/game/Entities/Object.cpp').read_text()
     visibility_body = block(object_src,'void WorldObject::UpdateVisibility(')
     reverse_loop = block(visibility_body,'for (auto itr = m_clientGUIDsIAmAt.begin();')
-    code = (HARNESS.replace('__NOTIFY__',block(notify_src,'void VisibleNotifier::Notify()'))
+    code = (HARNESS.replace('__AURA_GUARD__',guard).replace('__NOTIFY__',block(notify_src,'void VisibleNotifier::Notify()'))
             .replace('__HISTORY__',history).replace('__REMOVE_AT_CLIENT__',remove_at_client)
             .replace('__REVERSE_LOOP__',reverse_loop))
     with tempfile.TemporaryDirectory(prefix='mantech-wotlk-visibility-test-') as folder:
