@@ -16,6 +16,8 @@
 #include "Server/DBCStores.h"
 #include "World/World.h"
 #include "OutdoorPvP/OutdoorPvPMgr.h"
+#include "Maps/MapManager.h"
+#include "Maps/Map.h"
 #include "Battlefield/Battlefield.h"
 #include <chrono>
 
@@ -121,7 +123,10 @@ namespace
             return "too_low_level";
         if (std::string(destination->key) == "vault_archavon")
         {
-            Battlefield* battlefield = sOutdoorPvPMgr.GetBattlefieldById(BATTLEFIELD_WG);
+            // Wintergrasp is owned by the Northrend map, even when the
+            // requester is travelling from a different continent.
+            Map* northrend = sMapMgr.FindMap(571);
+            Battlefield* battlefield = northrend ? northrend->GetOutdoorPvPMgr().GetBattlefieldById(BATTLEFIELD_WG) : nullptr;
             if (!sWorld.getConfig(CONFIG_BOOL_BATTLEFIELD_WG_ENABLED) || !battlefield)
                 return "battlefield";
             if (battlefield->GetBattlefieldStatus() != BF_STATUS_COOLDOWN)
