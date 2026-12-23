@@ -3204,7 +3204,7 @@ void ObjectMgr::LoadItemPrototypes()
             // These server-defined items intentionally have no stock Item.dbc row.
             // Keep the warning for every other item; subsequent validation still runs.
             bool const mantechItem =
-                (i == 65000 && proto->Spells[0].SpellId == 1206) ||
+                (i == 65000 && proto->Spells[0].SpellId == 54710) ||
                 (i == 65001 && proto->Spells[0].SpellId == 28020) ||
                 (i == 65002 && proto->Spells[0].SpellId == 21342) ||
                 (i == 65003 && proto->Spells[0].SpellId == 22721) ||
