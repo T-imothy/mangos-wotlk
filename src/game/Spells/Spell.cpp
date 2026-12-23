@@ -485,7 +485,6 @@ Spell::Spell(WorldObject* caster, SpellEntry const* info, uint32 triggeredFlags,
     m_preCastSpells.clear();
     m_IsTriggeredSpell = triggeredFlags & TRIGGERED_OLD_TRIGGERED;
     // m_AreaAura = false;
-    m_CastItem = nullptr;
     m_itemCastSpell = false;
 
     unitTarget = nullptr;
@@ -582,8 +581,6 @@ Spell::Spell(WorldObject* caster, SpellEntry const* info, uint32 triggeredFlags,
 
 Spell::~Spell()
 {
-    if (!m_IsTriggeredSpell && m_CastItem)
-        m_CastItem->SetUsedInSpell(false);
 }
 
 template<typename T>
@@ -868,6 +865,16 @@ bool Spell::FillUnitTargets(TempTargetingData& targetingData, SpellTargetingData
             }
         }
 
+        if (m_spellInfo->Id == 46584 && i == EFFECT_INDEX_1) // Raise Dead
+        {
+            if (unitTargetList.size() <= 0 && m_caster->IsPlayer() && static_cast<Player*>(m_caster)->HasItemCount(37201, 1))
+            {
+                SendCastResult(SPELL_FAILED_BAD_TARGETS);
+                finish(false);
+                return false;
+            }
+        }
+
         for (Unit* unit : unitTargetList)
             AddUnitTarget(unit, effectMask);
     }
@@ -886,15 +893,8 @@ void Spell::prepareDataForTriggerSystem()
     // TODO: possible exist spell attribute for this
     m_canTrigger = true;
 
-    if ((m_CastItem && m_spellInfo->SpellFamilyFlags == nullptr) || m_doNotProc)
+    if ((m_castItemGuid && m_spellInfo->SpellFamilyFlags == nullptr) || m_doNotProc)
         m_canTrigger = false;                               // Do not trigger from item cast spell
-
-    // some negative spells have positive effects to another or same targets
-    // avoid triggering negative hit for only positive targets
-    m_negativeEffectMask = 0x0;
-    for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
-        if (!IsPositiveEffect(m_spellInfo, SpellEffectIndex(i)))
-            m_negativeEffectMask |= (1 << i);
 }
 
 void Spell::PrepareMasksForProcSystem(uint8 effectMask, uint32& procAttacker, uint32& procVictim, WorldObject* caster, WorldObject* target)
@@ -1148,7 +1148,7 @@ void Spell::AddUnitTarget(Unit* target, uint8 effectMask, CheckException excepti
             targetInfo.effectDuration = targetForDiminish->CalculateAuraDuration(m_spellInfo, effectMask, targetInfo.effectDuration, realCaster);
         if ((targetInfo.missCondition == SPELL_MISS_NONE || isReflected) && CanSpellDiminish())
         {
-            targetInfo.diminishGroup = GetDiminishingReturnsGroupForSpell(m_spellInfo, m_triggeredByAuraSpell != nullptr || (m_IsTriggeredSpell && m_CastItem));
+            targetInfo.diminishGroup = GetDiminishingReturnsGroupForSpell(m_spellInfo, m_triggeredByAuraSpell != nullptr || (m_IsTriggeredSpell && m_castItemGuid));
             targetInfo.diminishLevel = targetForDiminish->GetDiminishing(targetInfo.diminishGroup);
 
             if (targetInfo.effectDuration > 0)
@@ -1348,7 +1348,7 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
     // for example caster bonus or animation,
     // except miss case where will assigned PROC_EX_* flags later
     if (((procAttacker | procVictim) & NEGATIVE_TRIGGER_MASK) &&
-            !(target->effectHitMask & m_negativeEffectMask) && missInfo == SPELL_MISS_NONE)
+            IsPositiveEffectMask(m_spellInfo, target->effectHitMask, caster, unitTarget) && missInfo == SPELL_MISS_NONE)
     {
         procAttacker = PROC_FLAG_NONE;
         procVictim   = PROC_FLAG_NONE;
@@ -1423,6 +1423,12 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
                 spellDamageInfo.HitInfo |= SPELL_HIT_TYPE_CRIT;
                 spellDamageInfo.damage = affectiveCaster->CalculateCritAmount(unitTarget, spellDamageInfo.damage, m_spellInfo);
             }
+        }
+        // resilience lowers only damage done by players
+        if (affectiveCaster && affectiveCaster->IsPlayer() && !m_spellInfo->HasAttribute(SPELL_ATTR_EX4_IGNORE_DAMAGE_TAKEN_MODIFIERS))
+        {
+            uint32 reductionAffectedDamage = affectiveCaster->CalcNotIgnoreDamageReduction(spellDamageInfo.damage, m_spellSchoolMask);
+            spellDamageInfo.damage -= unitTarget->GetResilienceRatingDamageReduction(reductionAffectedDamage, SpellDmgClass(m_spellInfo->DmgClass));
         }
         // damage mitigation
         if (spellDamageInfo.damage > 0)
@@ -1591,7 +1597,7 @@ void Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, TargetInfo* target, 
         }
 
         // Only unit caster to be passed here
-        m_spellAuraHolder = CreateSpellAuraHolder(m_spellInfo, unit, m_trueCaster, m_CastItem, m_triggeredBySpellInfo);
+        m_spellAuraHolder = CreateSpellAuraHolder(m_spellInfo, unit, m_trueCaster, m_castItemGuid, m_triggeredBySpellInfo);
         m_spellAuraHolder->setDiminishGroup(target->diminishGroup);
     }
     else
@@ -2663,7 +2669,10 @@ void Spell::SetTargetMap(SpellEffectIndex effIndex, uint32 targetMode, bool targ
             if (caster->GetTypeId() == TYPEID_UNIT && ((Creature*)caster)->IsTemporarySummon())
                 tempUnitList.push_back(((Creature*)caster)->GetSpawner());
             else if (caster->GetTypeId() == TYPEID_GAMEOBJECT && !((GameObject*)caster)->HasStaticDBSpawnData())
-                tempUnitList.push_back(((GameObject*)caster)->GetOwner());
+            {
+                if (Unit* owner = ((GameObject*)caster)->GetOwner())
+                    tempUnitList.push_back(owner);
+            }
             else
                 sLog.outError("SPELL: Spell ID %u with target ID %u was used by non temporary summon object %s.", m_spellInfo->Id, targetMode, caster->GetGuidStr().c_str());
             break;
@@ -2704,16 +2713,7 @@ void Spell::SetTargetMap(SpellEffectIndex effIndex, uint32 targetMode, bool targ
             FillAreaTargets(tempUnitList, radius, cone, PUSH_SELF_CENTER, SPELL_TARGETS_ASSISTABLE, GetCastingObject());
             break;
         case TARGET_ENUM_UNITS_FRIEND_AOE_AT_DEST_LOC:
-            // Death Pact (in fact selection by player selection)
-            if (m_spellInfo->Id == 48743)
-            {
-                // checked in Spell::CheckCast
-                if (m_caster->GetTypeId() == TYPEID_PLAYER)
-                    if (Unit* target = m_caster->GetMap()->GetPet(((Player*)m_caster)->GetSelectionGuid()))
-                        tempUnitList.push_back(target);
-            }
-            else
-                FillAreaTargets(tempUnitList, radius, cone, PUSH_DEST_CENTER, SPELL_TARGETS_ASSISTABLE);
+            FillAreaTargets(tempUnitList, radius, cone, PUSH_DEST_CENTER, SPELL_TARGETS_ASSISTABLE);
             break;
         // TARGET_UNIT_PARTY means that the spells can only be casted on a party member and not on the caster (some seals, fire shield from imp, etc..)
         case TARGET_UNIT_PARTY:
@@ -2859,8 +2859,12 @@ void Spell::SetTargetMap(SpellEffectIndex effIndex, uint32 targetMode, bool targ
                     if (groupTarget == target || groupTarget == pTarget)
                         continue;
 
+                    // the units of a member on another map belong to another map thread
+                    if (!groupTarget || !m_caster->IsInMapIgnorePhase(groupTarget))
+                        continue;
+
                     // CanAssist check duel and controlled by enemy
-                    if (groupTarget && groupTarget->GetSubGroup() == subgroup && m_caster->CanAssistSpell(groupTarget, m_spellInfo))
+                    if (groupTarget->GetSubGroup() == subgroup && m_caster->CanAssistSpell(groupTarget, m_spellInfo))
                     {
                         if (pTarget->IsWithinDistInMap(groupTarget, radius))
                             tempUnitList.push_back(groupTarget);
@@ -2953,6 +2957,10 @@ void Spell::SetTargetMap(SpellEffectIndex effIndex, uint32 targetMode, bool targ
                 for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
                 {
                     Player* target = itr->getSource();
+
+                    // the units of a member on another map belong to another map thread
+                    if (target && !m_caster->IsInMapIgnorePhase(target))
+                        continue;
 
                     // CanAssist check duel and controlled by enemy
                     if (target)
@@ -3246,6 +3254,23 @@ SpellCastResult Spell::CheckScriptTargeting(SpellEffectIndex effIndex, uint32 ch
 
 void Spell::CheckSpellScriptTargets(SQLMultiStorage::SQLMSIteratorBounds<SpellTargetEntry>& bounds, UnitList& tempTargetUnitMap, UnitList& targetUnitMap, SpellEffectIndex effIndex)
 {
+    // rows only filter the effects they are meant for: an effect that every row leaves out keeps all its targets, as in a spell without rows
+    bool hasRowForEffect = false;
+    for (SQLMultiStorage::SQLMultiSIterator<SpellTargetEntry> i_spellST = bounds.first; i_spellST != bounds.second; ++i_spellST)
+    {
+        if (!i_spellST->CanNotHitWithSpellEffect(effIndex))
+        {
+            hasRowForEffect = true;
+            break;
+        }
+    }
+
+    if (!hasRowForEffect)
+    {
+        targetUnitMap.splice(targetUnitMap.end(), tempTargetUnitMap);
+        return;
+    }
+
     for (UnitList::const_iterator iter = tempTargetUnitMap.begin(); iter != tempTargetUnitMap.end(); ++iter)
     {
         Unit* target = (*iter);
@@ -3486,8 +3511,8 @@ void Spell::cancel()
             if (m_spellInfo->HasAttribute(SPELL_ATTR_COOLDOWN_ON_EVENT))
                 m_caster->RemoveSpellCooldown(*m_spellInfo, true); // need to clear cooldown in client
 
+            // an interrupted channel stops like any other channel, without spell failure packets
             SendChannelUpdate(0);
-            SendInterrupted(SPELL_FAILED_INTERRUPTED);
             if (sendInterrupt)
                 SendCastResult(SPELL_FAILED_INTERRUPTED);
             break;
@@ -3677,7 +3702,7 @@ SpellCastResult Spell::cast(bool skipCheck)
                     AddPrecastSpell(67485);                 // Hand of Rekoning (no typos in name ;) )
             }
             // Divine Shield, Divine Protection or Hand of Protection
-            else if (m_spellInfo->SpellFamilyFlags & uint64(0x0000000000400080))
+            else if (m_spellInfo->Mechanic == MECHANIC_IMMUNE_SHIELD)
             {
                 AddPrecastSpell(25771);                     // Forbearance
                 AddPrecastSpell(61987);                     // Avenging Wrath Marker
@@ -3762,10 +3787,11 @@ SpellCastResult Spell::cast(bool skipCheck)
 
     if (m_trueCaster->IsPlayer())
     {
-        if (!m_IsTriggeredSpell && m_CastItem)
+        Item* castItem = !m_IsTriggeredSpell ? GetCastItem() : nullptr;
+        if (castItem)
         {
-            static_cast<Player*>(m_trueCaster)->GetAchievementMgr().StartTimedAchievementCriteria(CriteriaTimedEvent::UseItem, m_CastItem->GetEntry());
-            static_cast<Player*>(m_trueCaster)->GetAchievementMgr().UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_USE_ITEM, m_CastItem->GetEntry());
+            static_cast<Player*>(m_trueCaster)->GetAchievementMgr().StartTimedAchievementCriteria(CriteriaTimedEvent::UseItem, castItem->GetEntry());
+            static_cast<Player*>(m_trueCaster)->GetAchievementMgr().UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_USE_ITEM, castItem->GetEntry());
         }
 
         // static_cast<Player*>(m_trueCaster)->GetAchievementMgr().FailAchievementCriteria(CriteriaFailEvent::CastSpell, m_spellInfo->Id); // unused
@@ -3871,6 +3897,14 @@ void Spell::handle_immediate()
 
 uint64 Spell::handle_delayed(uint64 t_offset)
 {
+    // a spell cast by using an item does nothing at impact once its owner no longer has the item (an item used up by
+    // the cast itself is no longer the cast item); the client already shows the missile, so nothing more is sent
+    if (m_castItemGuid && !m_IsTriggeredSpell && m_castItemOwnerGuid == m_trueCaster->GetObjectGuid() && !GetCastItem())
+    {
+        finish(false);
+        return 0;
+    }
+
     SpellModRAII spellModController(this, m_trueCaster->GetSpellModOwner(), true);
 
     uint64 next_time = 0;
@@ -4028,9 +4062,25 @@ void Spell::ProcessAOECaps()
 
 void Spell::SetCastItem(Item* item)
 {
-    m_CastItem = item;
+    m_castItemGuid = item ? item->GetObjectGuid() : ObjectGuid();
+    m_castItemOwnerGuid = item ? item->GetOwnerGuid() : ObjectGuid();
     if (item)
         m_itemCastSpell = true;
+}
+
+Item* Spell::GetCastItem() const
+{
+    if (!m_castItemGuid || !m_trueCaster)
+        return nullptr;
+
+    // an item that left its owner's inventory (destroyed, sold, traded, mailed, merged into a stack...) is not found
+    Player* owner = nullptr;
+    if (m_trueCaster->GetObjectGuid() == m_castItemOwnerGuid)
+        owner = static_cast<Player*>(m_trueCaster);
+    else if (m_trueCaster->IsInWorld())
+        owner = m_trueCaster->GetMap()->GetPlayer(m_castItemOwnerGuid);
+
+    return owner ? owner->GetItemByGuid(m_castItemGuid) : nullptr;
 }
 
 void Spell::SendSpellCooldown()
@@ -4040,9 +4090,9 @@ void Spell::SendSpellCooldown()
     {
         Player* casterPlayer = static_cast<Player*>(m_caster);
         uint32 category = m_spellInfo->Category;
-        if (m_CastItem)
+        if (Item* castItem = GetCastItem())
         {
-            for (const auto& spell : m_CastItem->GetProto()->Spells)
+            for (const auto& spell : castItem->GetProto()->Spells)
             {
                 if (spell.SpellId == m_spellInfo->Id && spell.SpellCategory)
                 {
@@ -4058,8 +4108,9 @@ void Spell::SendSpellCooldown()
                 if (categoryEntry->flags & uint32(SpellCategoryFlags::CooldownEventOnLeaveCombat))
                 {
                     // need in some way provided data for Spell::finish SendCooldownEvent
-                    if (m_CastItem && m_CastItem->IsPotion())
-                        casterPlayer->SetLastPotionId(m_CastItem->GetEntry());
+                    Item* castItem = GetCastItem();
+                    if (castItem && castItem->IsPotion())
+                        casterPlayer->SetLastPotionId(castItem->GetEntry());
 
                     permanent |= true;
                     casterPlayer->SetCooldownEventOnLeaveCombatSpellId(m_spellInfo->Id);
@@ -4072,7 +4123,8 @@ void Spell::SendSpellCooldown()
     if (m_spellInfo->HasAttribute(SPELL_ATTR_PASSIVE) || m_channelOnly)
         return;
 
-    m_trueCaster->AddCooldown(*m_spellInfo, m_CastItem ? m_CastItem->GetProto() : nullptr, permanent);
+    Item* castItem = GetCastItem();
+    m_trueCaster->AddCooldown(*m_spellInfo, castItem ? castItem->GetProto() : nullptr, permanent);
 }
 
 void Spell::update(uint32 difftime)
@@ -4088,6 +4140,13 @@ void Spell::update(uint32 difftime)
     UpdatePointers();
 
     if (m_targets.getUnitTargetGuid() && !m_targets.getUnitTarget())
+    {
+        cancel();
+        return;
+    }
+
+    // a spell still being cast or channeled stops when its cast item is no longer in its owner's inventory
+    if (m_castItemGuid && CanBeInterrupted() && !GetCastItem())
     {
         cancel();
         return;
@@ -4168,7 +4227,7 @@ void Spell::update(uint32 difftime)
                         }
                     }
 
-                    if (m_spellInfo->HasAttribute(SPELL_ATTR_EX_TRACK_TARGET_IN_CHANNEL) && m_UniqueTargetInfo.begin() != m_UniqueTargetInfo.end())
+                    if (m_spellInfo->HasAttribute(SPELL_ATTR_EX_TRACK_TARGET_IN_CHANNEL) && !m_spellInfo->HasAttribute(SPELL_ATTR_EX5_ALLOW_ACTIONS_DURING_CHANNEL) && m_UniqueTargetInfo.begin() != m_UniqueTargetInfo.end())
                     {
                         if (WorldObject* target = m_caster->GetChannelObject())
                         {
@@ -4295,6 +4354,11 @@ void Spell::finish(bool ok)
 
     bool channeledChannel = m_spellState == SPELL_STATE_CHANNELING;
     m_spellState = SPELL_STATE_FINISHED;
+
+    // an item used by a spell does not expire before the spell is over
+    if (!m_IsTriggeredSpell)
+        if (Item* castItem = GetCastItem())
+            castItem->SetUsedInSpell(false);
 
     if (m_notifyAI && m_caster && m_caster->AI())
         m_caster->AI()->OnSpellCastStateChange(this, false);
@@ -4522,8 +4586,8 @@ void Spell::SendSpellStart() const
         castFlags |= CAST_FLAG_ADJUST_MISSILE;              // spell has trajectory
 
     WorldPacket data(SMSG_SPELL_START, (8 + 8 + 4 + 4 + 2));
-    if (m_CastItem)
-        data << m_CastItem->GetPackGUID();
+    if (m_castItemGuid)
+        data << m_castItemGuid.WriteAsPacked();
     else
         data << m_trueCaster->GetPackGUID();
 
@@ -4566,7 +4630,7 @@ void Spell::SendSpellGo()
     if (IsSpellRequiringAmmo())
         castFlags |= CAST_FLAG_AMMO;                        // arrows/bullets visual
 
-    if (m_CastItem)
+    if (m_castItemGuid)
         castFlags |= CAST_FLAG_UNKNOWN7;
 
     if (m_trueCaster->IsPlayer() && m_caster->getClass() == CLASS_DEATH_KNIGHT && m_spellInfo->runeCostID)
@@ -4587,8 +4651,8 @@ void Spell::SendSpellGo()
 
     WorldPacket data(SMSG_SPELL_GO, 50);                    // guess size
 
-    if (m_CastItem)
-        data << m_CastItem->GetPackGUID();
+    if (m_castItemGuid)
+        data << m_castItemGuid.WriteAsPacked();
     else if (m_spellInfo->HasAttribute(SPELL_ATTR_EX2_RETAIN_ITEM_CAST) && m_forwardedCastItemGuid)
         data << m_forwardedCastItemGuid.WriteAsPacked();
     else
@@ -4863,7 +4927,12 @@ void Spell::SendInterrupted(SpellCastResult result) const
     data << uint8(result);
     m_trueCaster->SendMessageToSet(data, true);
 
-    data.Initialize(SMSG_SPELL_FAILED_OTHER, (8 + 4));
+    SendSpellFailedOther(result);
+}
+
+void Spell::SendSpellFailedOther(SpellCastResult result) const
+{
+    WorldPacket data(SMSG_SPELL_FAILED_OTHER, (8 + 4));
     data << m_trueCaster->GetPackGUID();
     data << uint8(m_cast_count);
     data << uint32(m_spellInfo->Id);
@@ -4931,29 +5000,43 @@ void Spell::SendChannelStart(uint32 duration)
     DiminishingGroup diminishGroup = DIMINISHING_NONE;
     DiminishingLevels diminishLevel = DIMINISHING_LEVEL_1;
 
+    // a channel that tracks its target has the caster as channel target only when nothing else is hit
+    bool const trackTarget = m_spellInfo->HasAttribute(SPELL_ATTR_EX_TRACK_TARGET_IN_CHANNEL);
+
     // select dynobject created by first effect if any
     if (m_spellInfo->Effect[EFFECT_INDEX_0] == SPELL_EFFECT_PERSISTENT_AREA_AURA)
         target = m_caster->GetDynObject(m_spellInfo->Id, EFFECT_INDEX_0);
     // select first not resisted target from target list for _0_ effect
     else if (!m_UniqueTargetInfo.empty())
     {
+        TargetList::const_iterator selected = m_UniqueTargetInfo.end();
         for (TargetList::const_iterator itr = m_UniqueTargetInfo.begin(); itr != m_UniqueTargetInfo.end(); ++itr)
         {
             if (((itr->effectHitMask & (1 << EFFECT_INDEX_0)) && itr->reflectResult == SPELL_MISS_NONE) || itr->targetGUID != m_caster->GetObjectGuid())
             {
-                // when immune, duration is already 0, still need to fetch data for caster
-                if (itr->diminishGroup > DIMINISHING_NONE && (itr->diminishDuration != duration || diminishLevel == DIMINISHING_LEVEL_IMMUNE))
+                if (selected == m_UniqueTargetInfo.end())
+                    selected = itr;
+                if (!trackTarget || itr->targetGUID != m_caster->GetObjectGuid())
                 {
-                    diminishDuration = itr->diminishDuration;
-                    diminishGroup = itr->diminishGroup;
-                    diminishLevel = itr->diminishLevel;
+                    selected = itr;
+                    break;
                 }
-                target = ObjectAccessor::GetUnit(*m_caster, itr->targetGUID);
-                if (m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_0] != 0 &&
-                    (m_spellInfo->EffectApplyAuraName[EFFECT_INDEX_0] == SPELL_AURA_MOD_POSSESS || m_spellInfo->EffectApplyAuraName[EFFECT_INDEX_0] == SPELL_AURA_BIND_SIGHT))
-                    m_maxRange = GetSpellRadius(sSpellRadiusStore.LookupEntry(m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_0]));
-                break;
             }
+        }
+
+        if (selected != m_UniqueTargetInfo.end())
+        {
+            // when immune, duration is already 0, still need to fetch data for caster
+            if (selected->diminishGroup > DIMINISHING_NONE && (selected->diminishDuration != duration || diminishLevel == DIMINISHING_LEVEL_IMMUNE))
+            {
+                diminishDuration = selected->diminishDuration;
+                diminishGroup = selected->diminishGroup;
+                diminishLevel = selected->diminishLevel;
+            }
+            target = ObjectAccessor::GetUnit(*m_caster, selected->targetGUID);
+            if (m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_0] != 0 &&
+                (m_spellInfo->EffectApplyAuraName[EFFECT_INDEX_0] == SPELL_AURA_MOD_POSSESS || m_spellInfo->EffectApplyAuraName[EFFECT_INDEX_0] == SPELL_AURA_BIND_SIGHT))
+                m_maxRange = GetSpellRadius(sSpellRadiusStore.LookupEntry(m_spellInfo->EffectRadiusIndex[EFFECT_INDEX_0]));
         }
     }
     else if (!m_UniqueGOTargetInfo.empty())
@@ -5013,7 +5096,7 @@ void Spell::SendChannelStart(uint32 duration)
                 if (itr->targetGUID == target->GetObjectGuid()) // already set as first
                     continue;
 
-                if (((itr->effectHitMask & (1 << EFFECT_INDEX_0)) && itr->reflectResult == SPELL_MISS_NONE) || itr->targetGUID != m_caster->GetObjectGuid())
+                if (((itr->effectHitMask & (1 << EFFECT_INDEX_0)) && itr->reflectResult == SPELL_MISS_NONE && !trackTarget) || itr->targetGUID != m_caster->GetObjectGuid())
                 {
                     ++hit;
                     data << itr->targetGUID;
@@ -5042,20 +5125,21 @@ void Spell::SendChannelStart(uint32 duration)
 
 void Spell::TakeCastItem()
 {
-    if (!m_CastItem || !m_trueCaster->IsPlayer())
+    Item* castItem = GetCastItem();
+    if (!castItem || !m_trueCaster->IsPlayer())
         return;
 
     // not remove cast item at triggered spell (equipping, weapon damage, etc)
     if (m_IsTriggeredSpell && !(m_targets.m_targetMask & TARGET_FLAG_TRADE_ITEM))
         return;
 
-    ItemPrototype const* proto = m_CastItem->GetProto();
+    ItemPrototype const* proto = castItem->GetProto();
 
     if (!proto)
     {
         // This code is to avoid a crash
         // I'm not sure, if this is really an error, but I guess every item needs a prototype
-        sLog.outError("Cast item (%s) has no item prototype", m_CastItem->GetGuidStr().c_str());
+        sLog.outError("Cast item (%s) has no item prototype", castItem->GetGuidStr().c_str());
         return;
     }
 
@@ -5076,15 +5160,15 @@ void Spell::TakeCastItem()
                 if (proto->Spells[i].SpellCharges < 0)
                     expendable = true;
 
-                int32 charges = m_CastItem->GetSpellCharges(i);
+                int32 charges = castItem->GetSpellCharges(i);
 
                 // item has charges left
                 if (charges)
                 {
                     (charges > 0) ? --charges : ++charges;  // abs(charges) less at 1 after use
                     if (proto->Stackable == 1)
-                        m_CastItem->SetSpellCharges(i, charges);
-                    m_CastItem->SetState(ITEM_CHANGED, static_cast<Player*>(m_caster));
+                        castItem->SetSpellCharges(i, charges);
+                    castItem->SetState(ITEM_CHANGED, static_cast<Player*>(m_caster));
                 }
 
                 // all charges used
@@ -5095,10 +5179,10 @@ void Spell::TakeCastItem()
 
     if (expendable && withoutCharges)
     {
-        if (m_CastItem)
-            m_CastItem->SetUsedInSpell(false);
+        if (castItem)
+            castItem->SetUsedInSpell(false);
         uint32 count = 1;
-        static_cast<Player*>(m_caster)->DestroyItemCount(*m_CastItem, count, true);
+        static_cast<Player*>(m_caster)->DestroyItemCount(*castItem, count, true);
 
         // prevent crash at access to deleted m_targets.getItemTarget
         ClearCastItem();
@@ -5107,7 +5191,7 @@ void Spell::TakeCastItem()
 
 void Spell::TakePower()
 {
-    if (m_CastItem || m_triggeredByAuraSpell || !m_caster || m_spellInfo->HasAttribute(SPELL_ATTR_EX6_DO_NOT_CONSUME_RESOURCES))
+    if (m_castItemGuid || m_triggeredByAuraSpell || !m_caster || m_spellInfo->HasAttribute(SPELL_ATTR_EX6_DO_NOT_CONSUME_RESOURCES))
         return;
 
     // health as power used
@@ -5366,15 +5450,15 @@ void Spell::TakeReagents()
         uint32 itemcount = m_spellInfo->ReagentCount[x];
 
         // if CastItem is also spell reagent
-        if (m_CastItem)
+        if (Item* castItem = GetCastItem())
         {
-            ItemPrototype const* proto = m_CastItem->GetProto();
+            ItemPrototype const* proto = castItem->GetProto();
             if (proto && proto->ItemId == itemid)
             {
                 for (int s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
                 {
                     // CastItem will be used up and does not count as reagent
-                    int32 charges = m_CastItem->GetSpellCharges(s);
+                    int32 charges = castItem->GetSpellCharges(s);
                     if (proto->Spells[s].SpellCharges < 0 && abs(charges) < 2)
                     {
                         ++itemcount;
@@ -5382,8 +5466,8 @@ void Spell::TakeReagents()
                     }
                 }
 
-                m_CastItem->SetUsedInSpell(false);
-                m_CastItem = nullptr;
+                castItem->SetUsedInSpell(false);
+                ClearCastItem();
             }
         }
 
@@ -5413,27 +5497,10 @@ void Spell::HandleThreatSpells()
     if (threatEntry->ap_bonus != 0.0f)
         threat += threatEntry->ap_bonus * affectiveCaster->GetTotalAttackPowerValue(GetWeaponAttackType(m_spellInfo));
 
-    bool positive = true;
     uint8 effectMask = 0;
     for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
         if (m_spellInfo->Effect[i])
             effectMask |= (1 << i);
-
-    if (m_negativeEffectMask & effectMask)
-    {
-        // can only handle spells with clearly defined positive/negative effect, check at spell_threat loading probably not perfect
-        // so abort when only some effects are negative.
-        if ((m_negativeEffectMask & effectMask) != effectMask)
-        {
-            DEBUG_FILTER_LOG(LOG_FILTER_SPELL_CAST, "Spell %u, rank %u, is not clearly positive or negative, ignoring bonus threat", m_spellInfo->Id, sSpellMgr.GetSpellRank(m_spellInfo->Id));
-            return;
-        }
-        positive = false;
-    }
-
-    // since 2.0.1 threat from positive effects also is distributed among all targets, so the overall caused threat is at most the defined bonus
-    if (positive)
-        threat /= m_UniqueTargetInfo.size();
 
     for (TargetList::const_iterator ihit = m_UniqueTargetInfo.begin(); ihit != m_UniqueTargetInfo.end(); ++ihit)
     {
@@ -5447,10 +5514,25 @@ void Spell::HandleThreatSpells()
         if (!threatEntry->CanCauseThreatOnMask(ihit->effectHitMask))
             continue;
 
-        // positive spells distribute threat among all units that are in combat with target, like healing
-        if (positive)
+        // an effect aimed at a neutral target is negative only on a target the caster can attack
+        uint8 negativeEffectMask = 0;
+        for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if ((effectMask & (1 << i)) && !IsPositiveEffect(m_spellInfo, SpellEffectIndex(i), affectiveCaster, target))
+                negativeEffectMask |= (1 << i);
+
+        // can only handle spells with clearly defined positive/negative effect, check at spell_threat loading probably not perfect
+        // so skip the target when only some effects are negative.
+        if (negativeEffectMask && negativeEffectMask != effectMask)
         {
-            target->getHostileRefManager().threatAssist(affectiveCaster, threat * m_helpfulThreatCoeff, m_spellInfo, false, true);
+            DEBUG_FILTER_LOG(LOG_FILTER_SPELL_CAST, "Spell %u, rank %u, is not clearly positive or negative, ignoring bonus threat", m_spellInfo->Id, sSpellMgr.GetSpellRank(m_spellInfo->Id));
+            continue;
+        }
+
+        // positive spells distribute threat among all units that are in combat with target, like healing
+        if (!negativeEffectMask)
+        {
+            // since 2.0.1 threat from positive effects also is distributed among all targets, so the overall caused threat is at most the defined bonus
+            target->getHostileRefManager().threatAssist(affectiveCaster, threat / m_UniqueTargetInfo.size() * m_helpfulThreatCoeff, m_spellInfo, false, true);
         }
         // for negative spells threat gets distributed among affected targets
         else
@@ -5462,7 +5544,7 @@ void Spell::HandleThreatSpells()
         }
     }
 
-    DEBUG_FILTER_LOG(LOG_FILTER_SPELL_CAST, "Spell %u added an additional %f threat for %s " SIZEFMTD " target(s)", m_spellInfo->Id, threat, positive ? "assisting" : "harming", m_UniqueTargetInfo.size());
+    DEBUG_FILTER_LOG(LOG_FILTER_SPELL_CAST, "Spell %u added an additional %f threat for " SIZEFMTD " target(s)", m_spellInfo->Id, threat, m_UniqueTargetInfo.size());
 }
 
 void Spell::ExecuteEffects(Unit* unitTarget, Item* itemTarget, GameObject* GOTarget, uint32 effectMask)
@@ -5572,7 +5654,13 @@ void Spell::CastTriggerSpells()
 void Spell::CastPreCastSpells(Unit* target)
 {
     for (SpellInfoList::const_iterator si = m_preCastSpells.begin(); si != m_preCastSpells.end(); ++si)
-        m_caster->CastSpell(target, (*si), TRIGGERED_OLD_TRIGGERED, m_CastItem);
+    {
+        // a pre-cast spell that can only target its caster is cast by each target on itself
+        if (target != m_caster && IsOnlySelfTargeting(*si))
+            target->CastSpell(target, (*si), TRIGGERED_OLD_TRIGGERED);
+        else
+            m_caster->CastSpell(target, (*si), TRIGGERED_OLD_TRIGGERED, GetCastItem());
+    }
 }
 
 Unit* Spell::GetPrefilledUnitTargetOrUnitTarget(SpellEffectIndex effIndex) const
@@ -5587,11 +5675,15 @@ Unit* Spell::GetPrefilledUnitTargetOrUnitTarget(SpellEffectIndex effIndex) const
 SpellCastResult Spell::CheckCast(bool strict)
 {
     // check cooldowns to prevent cheating (ignore passive spells, that client side visual only)
+    Item* castItem = GetCastItem();
     if (!m_ignoreCooldowns && !m_spellInfo->HasAttribute(SPELL_ATTR_PASSIVE)
-            && !m_trueCaster->IsSpellReady(*m_spellInfo, m_CastItem ? m_CastItem->GetProto() : nullptr))
+            && !m_trueCaster->IsSpellReady(*m_spellInfo, castItem ? castItem->GetProto() : nullptr))
     {
         if (m_triggeredByAuraSpell)
             return SPELL_FAILED_DONT_REPORT;
+        // only SPELL_FAILED_NOT_READY lets the client release a cooldown it holds until an event
+        else if (castItem && !m_spellInfo->HasAttribute(SPELL_ATTR_COOLDOWN_ON_EVENT))
+            return SPELL_FAILED_ITEM_NOT_READY;
         else
             return SPELL_FAILED_NOT_READY;
     }
@@ -5841,7 +5933,7 @@ SpellCastResult Spell::CheckCast(bool strict)
                 {
                     // auto selection spell rank implemented in WorldSession::HandleCastSpellOpcode
                     // this case can be triggered if rank not found (too low-level target for first rank)
-                    if (!m_CastItem && !m_IsTriggeredSpell && !m_spellInfo->HasAttribute(SPELL_ATTR_EX2_ALLOW_LOW_LEVEL_BUFF))
+                    if (!m_castItemGuid && !m_IsTriggeredSpell && !m_spellInfo->HasAttribute(SPELL_ATTR_EX2_ALLOW_LOW_LEVEL_BUFF))
                         // spell expected to be auto-downranking in cast handle, so must be same
                         if (m_spellInfo != sSpellMgr.SelectAuraRankForLevel(m_spellInfo, target->GetLevel()))
                             return SPELL_FAILED_LOWLEVEL;
@@ -5853,8 +5945,9 @@ SpellCastResult Spell::CheckCast(bool strict)
                             if ((!targetCreature->GetLootRecipientGuid().IsEmpty()) && !targetCreature->IsTappedBy(static_cast<Player*>(m_trueCaster)))
                                 return SPELL_FAILED_CANT_CAST_ON_TAPPED;
                     
-                    // Do not allow spells to complete which are targeting players that are invisible to the caster since the time of cast start
-                    if (!m_trueCaster->IsGameObject() && target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PLAYER_CONTROLLED) && !IsPositiveEffectMask(m_spellInfo, affectedMask, m_trueCaster, target) && !target->IsVisibleForOrDetect(m_caster, m_trueCaster, false, false, true, false, m_spellInfo->HasAttribute(SPELL_ATTR_EX6_IGNORE_PHASE_SHIFT)))
+                    // Do not allow spells to complete which are targeting units that are invisible to the caster since the time of cast start:
+                    // any unit for a cast sent by the client, a player-controlled unit for any cast
+                    if (!m_trueCaster->IsGameObject() && (m_clientCast || target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PLAYER_CONTROLLED)) && !IsPositiveEffectMask(m_spellInfo, affectedMask, m_trueCaster, target) && !target->IsVisibleForOrDetect(m_caster, m_trueCaster, false, false, false, false, m_spellInfo->HasAttribute(SPELL_ATTR_EX6_IGNORE_PHASE_SHIFT)))
                         return SPELL_FAILED_BAD_TARGETS;
                 }
 
@@ -5990,7 +6083,7 @@ SpellCastResult Spell::CheckCast(bool strict)
                                 amounts[i] = Aura::CalculateAuraEffectValue(m_caster, target, m_spellInfo, SpellEffectIndex(i), amounts[i]);
                                 if (m_auraScript)
                                 {
-                                    AuraCalcData data(nullptr, m_caster, target, m_spellInfo, SpellEffectIndex(i), m_CastItem);
+                                    AuraCalcData data(nullptr, m_caster, target, m_spellInfo, SpellEffectIndex(i), GetCastItem());
                                     amounts[i] = m_auraScript->OnAuraValueCalculate(data, amounts[i]);
                                 }
                             }
@@ -6005,6 +6098,18 @@ SpellCastResult Spell::CheckCast(bool strict)
                         if (sSpellMgr.IsSpellHigherRankOfSpell(existingSpell->Id, m_spellInfo->Id))
                             return SPELL_FAILED_AURA_BOUNCED;
                 }
+            }
+
+            // A spell made only of dispels fails when they would remove no aura from the units they hit (the rule of
+            // EffectDispel: a friend's magic buffs and an enemy's magic debuffs do not count). Not checked: area dispels,
+            // whose unit target, if any, is not the set of units they hit, and gameobject casts, which have no unit caster
+            if (m_caster && IsDispelOnlySpell(m_spellInfo) && !IsAreaOfEffectSpell(m_spellInfo) && !HasAuraToDispel(target))
+            {
+                // Don't report triggered spells
+                if (m_triggeredByAuraSpell || m_IsTriggeredSpell)
+                    return SPELL_FAILED_DONT_REPORT;
+                else
+                    return SPELL_FAILED_NOTHING_TO_DISPEL;
             }
 
             if (m_spellInfo->MaxTargetLevel && target->GetLevel() > m_spellInfo->MaxTargetLevel)
@@ -6074,7 +6179,10 @@ SpellCastResult Spell::CheckCast(bool strict)
                         return SPELL_FAILED_BAD_TARGETS;
                     switch (data.filter)
                     {
-                        case TARGET_HARMFUL: if (!originalCaster->CanAttackSpell(target, m_spellInfo)) return SPELL_FAILED_BAD_TARGETS; break;
+                        case TARGET_HARMFUL:
+                            if (!originalCaster->CanAttackSpell(target, m_spellInfo))
+                                return target->IsAlive() || m_spellInfo->HasAttribute(SPELL_ATTR_EX2_ALLOW_DEAD_TARGET) ? SPELL_FAILED_BAD_TARGETS : SPELL_FAILED_TARGETS_DEAD;
+                            break;
                         case TARGET_HELPFUL: if (!originalCaster->CanAssistSpell(target, m_spellInfo)) return SPELL_FAILED_BAD_TARGETS; break;
                         case TARGET_PARTY:
                         case TARGET_GROUP: if (!m_trueCaster->CanAssistSpell(target, m_spellInfo) || !m_caster->IsInGroup(target, targetType == TARGET_UNIT_PARTY)) return SPELL_FAILED_BAD_TARGETS; break;
@@ -6186,32 +6294,6 @@ SpellCastResult Spell::CheckCast(bool strict)
         switch (m_spellInfo->Effect[i])
         {
             case SPELL_EFFECT_INSTAKILL:
-                // Death Pact
-                if (m_spellInfo->Id == 48743)
-                {
-                    if (m_caster->GetTypeId() != TYPEID_PLAYER)
-                        return SPELL_FAILED_ERROR;
-
-                    if (!((Player*)m_caster)->GetSelectionGuid())
-                        return SPELL_FAILED_BAD_IMPLICIT_TARGETS;
-                    Pet* target = m_caster->GetMap()->GetPet(((Player*)m_caster)->GetSelectionGuid());
-
-                    // alive
-                    if (!target || target->IsDead())
-                        return SPELL_FAILED_BAD_IMPLICIT_TARGETS;
-                    // undead
-                    if (target->GetCreatureType() != CREATURE_TYPE_UNDEAD)
-                        return SPELL_FAILED_BAD_IMPLICIT_TARGETS;
-                    // owned
-                    if (target->GetOwnerGuid() != m_caster->GetObjectGuid())
-                        return SPELL_FAILED_BAD_IMPLICIT_TARGETS;
-
-                    float dist = GetSpellRadius(sSpellRadiusStore.LookupEntry(m_spellInfo->EffectRadiusIndex[i]));
-                    if (!target->IsWithinDistInMap(m_caster, dist))
-                        return SPELL_FAILED_OUT_OF_RANGE;
-
-                    // will set in target selection code
-                }
                 break;
             case SPELL_EFFECT_DUMMY:
             {
@@ -6622,7 +6704,7 @@ SpellCastResult Spell::CheckCast(bool strict)
                         && m_effectSkillInfo[effIdx].reqSkillValue > irand(m_effectSkillInfo[effIdx].skillValue - 25, m_effectSkillInfo[effIdx].skillValue + 37))
                         return SPELL_FAILED_TRY_AGAIN;
                 }
-                if (m_CastItem)
+                if (m_castItemGuid)
                     m_effectSkillInfo[effIdx].skillId = SKILL_NONE;
                 break;
             }
@@ -7036,6 +7118,12 @@ SpellCastResult Spell::CheckCast(bool strict)
                 if (m_caster->IsInDisallowedMountForm())
                     return SPELL_FAILED_NOT_SHAPESHIFT;
 
+                if (m_caster->HasAura(51966)) // Scourge Disguise
+                {
+                    m_param1 = SPELL_FAILED_CUSTOM_ERROR_99;
+                    return SPELL_FAILED_CUSTOM_ERROR;
+                }
+
                 break;
             }
             case SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS:
@@ -7157,7 +7245,7 @@ SpellCastResult Spell::CheckCast(bool strict)
             if (!my_trade->IsInAcceptProcess())
             {
                 // Spell will be casted at completing the trade. Silently ignore at this place
-                my_trade->SetSpell(m_spellInfo->Id, m_CastItem);
+                my_trade->SetSpell(m_spellInfo->Id, GetCastItem());
                 return SPELL_FAILED_DONT_REPORT;
             }
         }
@@ -7183,6 +7271,23 @@ SpellCastResult Spell::CheckCast(bool strict)
 
     // all ok
     return OnCheckCast(strict);
+}
+
+bool Spell::HasAuraToDispel(Unit const* target) const
+{
+    for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+    {
+        if (m_spellInfo->Effect[i] != SPELL_EFFECT_DISPEL)
+            continue;
+
+        // an effect on the caster hits the caster, whatever the unit target of the cast
+        Unit const* effectTarget = m_spellInfo->EffectImplicitTargetA[i] == TARGET_UNIT_CASTER ? m_caster : target;
+        uint32 dispelMask = GetDispellMask(DispelType(m_spellInfo->EffectMiscValue[i]));
+        for (auto const& holderPair : effectTarget->GetSpellAuraHolderMap())
+            if (holderPair.second->IsDispellableByMask(dispelMask, m_caster, m_spellInfo))
+                return true;
+    }
+    return false;
 }
 
 SpellCastResult Spell::CheckCasterAuras(uint32& param1) const
@@ -7582,7 +7687,7 @@ uint32 Spell::CalculatePowerCost(SpellEntry const* spellInfo, Unit* caster, Spel
 SpellCastResult Spell::CheckPower(bool strict)
 {
     // item or GO cast does not use power
-    if (m_CastItem || !m_caster)
+    if (m_castItemGuid || !m_caster)
         return SPELL_CAST_OK;
 
     // Do precise power regen on spell cast
@@ -7593,7 +7698,7 @@ SpellCastResult Spell::CheckPower(bool strict)
         playerCaster->RegenerateAll(diff);
     }
 
-    m_powerCost = CalculatePowerCost(m_spellInfo, m_caster, this, m_CastItem, !strict);
+    m_powerCost = CalculatePowerCost(m_spellInfo, m_caster, this, GetCastItem(), !strict);
 
     // health as power used - need check health amount
     if (m_spellInfo->powerType == POWER_HEALTH)
@@ -7635,18 +7740,18 @@ bool Spell::IgnoreItemRequirements() const
     if (m_caster->IsPlayer())
     {
         PlayerbotAI* bot = ((Player*)m_caster)->GetPlayerbotAI();
-        if (bot && bot->HasSpellItems(m_spellInfo->Id, m_CastItem))
+        if (bot && bot->HasSpellItems(m_spellInfo->Id, GetCastItem()))
         {
             return true;
         }
     }
 #endif
     /// Check if it's an enchant scroll. These have no required reagents even though their spell does.
-    if (m_CastItem && (m_CastItem->GetProto()->Flags & ITEM_FLAG_NO_REAGENT_COST))
+    Item* castItem = GetCastItem();
+    if (castItem && (castItem->GetProto()->Flags & ITEM_FLAG_NO_REAGENT_COST))
         return true;
 
-    // Workaround for double shard problem
-    if (m_IsTriggeredSpell || this->m_spellInfo->Id == 46546)
+    if (m_IsTriggeredSpell)
     {
         /// Not own traded item (in trader trade slot) req. reagents including triggered spell case
         if (Item* targetItem = m_targets.getItemTarget())
@@ -7655,7 +7760,8 @@ bool Spell::IgnoreItemRequirements() const
 
         /// Some triggered spells have same reagents that have master spell
         /// expected in test: master spell have reagents in first slot then triggered don't must use own
-        return !(m_triggeredBySpellInfo && !m_triggeredBySpellInfo->Reagent[0]);
+        /// a master spell that does not consume its resources leaves them to the triggered spell
+        return !(m_triggeredBySpellInfo && (!m_triggeredBySpellInfo->Reagent[0] || m_triggeredBySpellInfo->HasAttribute(SPELL_ATTR_EX6_DO_NOT_CONSUME_RESOURCES)));
     }
 
     return false;
@@ -7676,16 +7782,16 @@ SpellCastResult Spell::CheckItems()
     bool isVellumTarget = false;
 
     // cast item checks
-    if (m_CastItem)
+    if (Item* castItem = GetCastItem())
     {
-        if (m_CastItem->IsInTrade())
+        if (castItem->IsInTrade())
             return SPELL_FAILED_ITEM_NOT_FOUND;
 
-        uint32 itemid = m_CastItem->GetEntry();
+        uint32 itemid = castItem->GetEntry();
         if (!p_caster->HasItemCount(itemid, 1))
             return SPELL_FAILED_ITEM_NOT_FOUND;
 
-        ItemPrototype const* proto = m_CastItem->GetProto();
+        ItemPrototype const* proto = castItem->GetProto();
         if (!proto)
             return SPELL_FAILED_ITEM_NOT_FOUND;
 
@@ -7694,7 +7800,7 @@ SpellCastResult Spell::CheckItems()
 
         for (uint32 i = 0; i < 5; ++i)
             if (proto->Spells[i].SpellCharges)
-                if (m_CastItem->GetSpellCharges(i) == 0)
+                if (castItem->GetSpellCharges(i) == 0)
                     return SPELL_FAILED_NO_CHARGES_REMAIN;
 
         // consumable cast item checks
@@ -7733,7 +7839,12 @@ SpellCastResult Spell::CheckItems()
                     }
 
                     Powers power = Powers(m_spellInfo->EffectMiscValue[i]);
-                    if (target->GetPower(power) == target->GetMaxPower(power))
+                    if (target->GetPowerType() != power && (target->getClass() != CLASS_DRUID || power != POWER_MANA))
+                    {
+                        m_param1 = SPELL_FAILED_CUSTOM_ERROR_56;
+                        failReason = SPELL_FAILED_CUSTOM_ERROR;
+                    }
+                    else if (target->GetPower(power) == target->GetMaxPower(power))
                     {
                         failReason = SPELL_FAILED_ALREADY_AT_FULL_POWER;
                     }
@@ -7796,15 +7907,16 @@ SpellCastResult Spell::CheckItems()
                 uint32 itemcount = m_spellInfo->ReagentCount[i];
 
                 // if CastItem is also spell reagent
-                if (m_CastItem && m_CastItem->GetEntry() == itemid)
+                Item* castItem = GetCastItem();
+                if (castItem && castItem->GetEntry() == itemid)
                 {
-                    ItemPrototype const* proto = m_CastItem->GetProto();
+                    ItemPrototype const* proto = castItem->GetProto();
                     if (!proto)
                         return SPELL_FAILED_REAGENTS;
                     for (int s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
                     {
                         // CastItem will be used up and does not count as reagent
-                        int32 charges = m_CastItem->GetSpellCharges(s);
+                        int32 charges = castItem->GetSpellCharges(s);
                         if (proto->Spells[s].SpellCharges < 0 && abs(charges) < 2)
                         {
                             // NOTE: spells that proc and require a reagent shouldn't increment the counter; Example: 52418
@@ -8600,6 +8712,31 @@ bool SpellEvent::IsDeletable() const
     return m_Spell->IsDeletable();
 }
 
+bool Spell::IsOpenLockEffectTarget(GameObject const* go) const
+{
+    for (auto const& ihit : m_UniqueGOTargetInfo)
+    {
+        if (ihit.targetGUID != go->GetObjectGuid())
+            continue;
+
+        for (uint32 i = 0; i < MAX_EFFECT_INDEX; ++i)
+        {
+            if (!(ihit.effectMask & (1 << i)))
+                continue;
+
+            switch (m_spellInfo->Effect[i])
+            {
+                case SPELL_EFFECT_OPEN_LOCK:
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
 SpellCastResult Spell::CanOpenLock(SpellEffectIndex effIndex, uint32 lockId, SkillType& skillId, int32& reqSkillValue, int32& skillValue)
 {
     if (!lockId)                                            // possible case for GO and maybe for items.
@@ -8612,6 +8749,7 @@ SpellCastResult Spell::CanOpenLock(SpellEffectIndex effIndex, uint32 lockId, Ski
         return SPELL_FAILED_BAD_TARGETS;
 
     bool reqKey = false;                                    // some locks not have reqs
+    Item* castItem = GetCastItem();
 
     for (int j = 0; j < 8; ++j)
     {
@@ -8619,7 +8757,7 @@ SpellCastResult Spell::CanOpenLock(SpellEffectIndex effIndex, uint32 lockId, Ski
         {
             // check key item (many fit cases can be)
             case LOCK_KEY_ITEM:
-                if (lockInfo->Index[j] && m_CastItem && m_CastItem->GetEntry() == lockInfo->Index[j])
+                if (lockInfo->Index[j] && castItem && castItem->GetEntry() == lockInfo->Index[j])
                     return SPELL_CAST_OK;
                 reqKey = true;
                 break;
@@ -8684,6 +8822,28 @@ void Spell::FillRaidOrPartyTargets(UnitList& targetUnitMap, Unit* member, Unit* 
     Player* pMember = member->GetBeneficiaryPlayer();
     Group* pGroup = pMember ? pMember->GetGroup() : nullptr;
 
+    // the pet and the controllable guardians (treants, spirit wolves...) of a unit share its group
+    auto addPets = [&](Unit* owner)
+    {
+        // the units of a member on another map belong to another map thread
+        if (!center->IsInMapIgnorePhase(owner))
+            return;
+        auto addPet = [&](Unit* unit)
+        {
+            if ((unit == center || center->IsWithinDistInMap(unit, radius)) &&
+                    (withcaster || unit != m_caster))
+                targetUnitMap.push_back(unit);
+        };
+        Pet* pet = owner->GetPet();
+        if (pet)
+            addPet(pet);
+        owner->CallForAllControlledUnits([&](Unit* guardian)
+        {
+            if (guardian != pet && static_cast<Pet*>(guardian)->IsControllableGuardian())
+                addPet(guardian);
+        }, CONTROLLED_GUARDIANS);
+    };
+
     if (pGroup)
     {
         uint8 subgroup = pMember->GetSubGroup();
@@ -8692,8 +8852,12 @@ void Spell::FillRaidOrPartyTargets(UnitList& targetUnitMap, Unit* member, Unit* 
         {
             Player* Target = itr->getSource();
 
+            // the units of a member on another map belong to another map thread
+            if (!Target || !center->IsInMapIgnorePhase(Target))
+                continue;
+
             // CanAssist check duel and controlled by enemy
-            if (Target && (raid || subgroup == Target->GetSubGroup())
+            if ((raid || subgroup == Target->GetSubGroup())
                     && m_caster->CanAssistSpell(Target, m_spellInfo))
             {
                 if ((Target == center || center->IsWithinDistInMap(Target, radius)) &&
@@ -8701,10 +8865,7 @@ void Spell::FillRaidOrPartyTargets(UnitList& targetUnitMap, Unit* member, Unit* 
                     targetUnitMap.push_back(Target);
 
                 if (withPets)
-                    if (Pet* pet = Target->GetPet())
-                        if ((pet == center || center->IsWithinDistInMap(pet, radius)) &&
-                                (withcaster || pet != m_caster))
-                            targetUnitMap.push_back(pet);
+                    addPets(Target);
             }
         }
     }
@@ -8716,10 +8877,7 @@ void Spell::FillRaidOrPartyTargets(UnitList& targetUnitMap, Unit* member, Unit* 
             targetUnitMap.push_back(ownerOrSelf);
 
         if (withPets)
-            if (Pet* pet = ownerOrSelf->GetPet())
-                if ((pet == center || center->IsWithinDistInMap(pet, radius)) &&
-                        (withcaster || pet != m_caster))
-                    targetUnitMap.push_back(pet);
+            addPets(ownerOrSelf);
     }
 }
 
@@ -8914,10 +9072,11 @@ bool Spell::IsAuraProcced(Aura* aura)
 
 void Spell::ClearCastItem()
 {
-    if (m_CastItem == m_targets.getItemTarget())
+    if (m_castItemGuid == m_targets.getItemTargetGuid())
         m_targets.clearItemPointer();
 
-    m_CastItem = nullptr;
+    m_castItemGuid.Clear();
+    m_castItemOwnerGuid.Clear();
 }
 
 void Spell::GetSpellRangeAndRadius(SpellEffectIndex effIndex, float& radius, bool targetB, uint32& EffectChainTarget)
@@ -9391,7 +9550,8 @@ bool Spell::IsEffectWithImplementedMultiplier(uint32 effectId) const
 void Spell::StopCast(SpellCastResult castResult)
 {
     SendCastResult(castResult);
-    SendInterrupted(castResult);
+    // the others see a cast that fails at its end through SMSG_SPELL_FAILED_OTHER only
+    SendSpellFailedOther(castResult);
     finish(false);
     m_trueCaster->DecreaseCastCounter();
     SetExecutedCurrently(false);

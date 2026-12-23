@@ -87,7 +87,12 @@ void WorldSession::HandleSwapInvItemOpcode(WorldPacket& recv_data)
     uint16 src = ((INVENTORY_SLOT_BAG_0 << 8) | srcslot);
     uint16 dst = ((INVENTORY_SLOT_BAG_0 << 8) | dstslot);
 
+    auto const handItems = _player->GetHandItemGuids();
+
     _player->SwapItem(src, dst);
+
+    if (_player->HasNewHandItem(handItems))
+        _player->SendResetRangedCombatTimer();
 }
 
 void WorldSession::HandleAutoEquipItemSlotOpcode(WorldPacket& recv_data)
@@ -106,7 +111,12 @@ void WorldSession::HandleAutoEquipItemSlotOpcode(WorldPacket& recv_data)
     if (!item || item->GetPos() == dstpos)
         return;
 
+    auto const handItems = _player->GetHandItemGuids();
+
     _player->SwapItem(item->GetPos(), dstpos);
+
+    if (_player->HasNewHandItem(handItems))
+        _player->SendResetRangedCombatTimer();
 }
 
 void WorldSession::HandleSwapItem(WorldPacket& recv_data)
@@ -136,9 +146,11 @@ void WorldSession::HandleSwapItem(WorldPacket& recv_data)
         return;
     }
 
+    auto const handItems = _player->GetHandItemGuids();
+
     _player->SwapItem(src, dst);
 
-    if (dst == EQUIPMENT_SLOT_MAINHAND || dst == EQUIPMENT_SLOT_OFFHAND || src == EQUIPMENT_SLOT_MAINHAND || src == EQUIPMENT_SLOT_OFFHAND)
+    if (_player->HasNewHandItem(handItems))
         _player->SendResetRangedCombatTimer();
 }
 
@@ -165,6 +177,8 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPacket& recv_data)
     uint16 src = pSrcItem->GetPos();
     if (dest == src)                                        // prevent equip in same slot, only at cheat
         return;
+
+    auto const handItems = _player->GetHandItemGuids();
 
     Item* pDstItem = _player->GetItemByPos(dest);
     if (!pDstItem)                                          // empty slot, simple case
@@ -238,16 +252,17 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPacket& recv_data)
 
     if (Player::IsBagPos(dest))
         _player->SendOpenContainer(pSrcItem->GetObjectGuid());
-    else if (dest == EQUIPMENT_SLOT_MAINHAND || dest == EQUIPMENT_SLOT_OFFHAND || src == EQUIPMENT_SLOT_MAINHAND || src == EQUIPMENT_SLOT_OFFHAND)
+    else if (_player->HasNewHandItem(handItems))
         _player->SendResetRangedCombatTimer();
 }
 
 void WorldSession::HandleDestroyItemOpcode(WorldPacket& recv_data)
 {
     // DEBUG_LOG("WORLD: CMSG_DESTROYITEM");
-    uint8 bag, slot, count, data1, data2, data3;
+    uint8 bag, slot;
+    uint32 count;
 
-    recv_data >> bag >> slot >> count >> data1 >> data2 >> data3;
+    recv_data >> bag >> slot >> count;
     // DEBUG_LOG("STORAGE: receive bag = %u, slot = %u, count = %u", bag, slot, count);
 
     uint16 pos = (bag << 8) | slot;
@@ -526,14 +541,14 @@ void WorldSession::HandleSellItemOpcode(WorldPacket& recv_data)
     // prevent sell not owner item
     if (_player->GetObjectGuid() != pItem->GetOwnerGuid())
     {
-        _player->SendSellError(SellResult::CANT_SELL_ITEM, pCreature, itemGuid);
+        _player->SendSellError(SellResult::YOU_DONT_OWN_THAT_ITEM, pCreature, itemGuid);
         return;
     }
 
     // prevent sell non empty bag by drag-and-drop at vendor's item list
     if (pItem->IsBag() && !((Bag*)pItem)->IsEmpty())
     {
-        _player->SendSellError(SellResult::CANT_SELL_ITEM, pCreature, itemGuid);
+        _player->SendSellError(SellResult::ONLY_EMPTY_BAG, pCreature, itemGuid);
         return;
     }
 
@@ -579,27 +594,7 @@ void WorldSession::HandleSellItemOpcode(WorldPacket& recv_data)
         return;
     }
 
-    uint32 money = pProto->SellPrice * count;
-
-    for (auto i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-    {
-        auto const& spell = pProto->Spells[i];
-
-        // if spell charges for this item are negative, it means that the item should be destroyed once the charges are consumed.
-        // it also means that the value of this item is relative to how many charges are remaining.
-        if (spell.SpellId != 0 && spell.SpellCharges < 0)
-        {
-            auto const multiplier = static_cast<float>(pItem->GetSpellCharges(i)) / spell.SpellCharges;
-            money *= multiplier;
-            break;
-        }
-    }
-
-    uint32 durabilityRepairCosts = pItem->CalculateDurabilityRepairCost(1.f);
-    if (durabilityRepairCosts < money)
-        money -= durabilityRepairCosts;
-    else
-        money = 1;
+    uint32 money = pItem->GetSellPrice() * count;
 
     if (count < pItem->GetCount())              // need split items
     {
@@ -612,8 +607,8 @@ void WorldSession::HandleSellItemOpcode(WorldPacket& recv_data)
         }
 
         _player->InterruptNonMeleeSpells(false);
-        pItem->SetCount(pItem->GetCount() - count);
         _player->ItemRemovedQuestCheck(pItem->GetEntry(), count);
+        pItem->SetCount(pItem->GetCount() - count);
         UpdateData data;
         if (_player->IsInWorld())
             _player->GetMap()->AddUpdateObject(pItem);
@@ -671,6 +666,7 @@ void WorldSession::HandleBuybackItem(WorldPacket& recv_data)
             _player->RemoveItemFromBuyBackSlot(slot, false);
             _player->ItemAddedQuestCheck(pItem->GetEntry(), pItem->GetCount());
             _player->GetAchievementMgr().UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, pItem->GetEntry(), pItem->GetCount());
+            _player->GetAchievementMgr().UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, pItem->GetEntry(), pItem->GetCount());
             _player->StoreItem(dest, pItem, true);
         }
         else
@@ -808,25 +804,8 @@ void WorldSession::SendListInventory(ObjectGuid vendorguid) const
             ItemPrototype const* pProto = ObjectMgr::GetItemPrototype(itemId);
             if (pProto)
             {
-                if (!_player->IsGameMaster())
-                {
-                    // class wrong item skip only for bindable case
-                    if ((pProto->AllowableClass & _player->getClassMask()) == 0 && pProto->Bonding == BIND_WHEN_PICKED_UP)
-                        continue;
-
-                    // race wrong item skip always
-                    if ((pProto->Flags2 & ITEM_FLAG2_FACTION_HORDE) && _player->GetTeam() != HORDE)
-                        continue;
-
-                    if ((pProto->Flags2 & ITEM_FLAG2_FACTION_ALLIANCE) && _player->GetTeam() != ALLIANCE)
-                        continue;
-
-                    if ((pProto->AllowableRace & _player->getRaceMask()) == 0)
-                        continue;
-
-                    if (crItem->conditionId && !sObjectMgr.IsConditionSatisfied(crItem->conditionId, _player, pCreature->GetMap(), pCreature, CONDITION_FROM_VENDOR))
-                        continue;
-                }
+                if (!_player->CanSeeVendorItem(pCreature, crItem, pProto))
+                    continue;
 
                 // possible item coverting for BoA case
                 if (pProto->Flags & ITEM_FLAG_IS_BOUND_TO_ACCOUNT)
@@ -987,11 +966,9 @@ void WorldSession::HandleBuyBankSlotOpcode(WorldPacket& recvPacket)
         return;
     }
 
+    // no result is sent on success: the client learns of the new slot from the bank bag slot count
     _player->SetBankBagSlotCount(slot);
     _player->ModifyMoney(-int32(price));
-
-    data << uint32(ERR_BANKSLOT_OK);
-    SendPacket(data);
 
     _player->GetAchievementMgr().UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BUY_BANK_SLOT);
 }
@@ -1437,7 +1414,10 @@ void WorldSession::HandleSocketOpcode(WorldPacket& recv_data)
         {
             itemTarget->SetEnchantment(EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i), GemEnchants[i], 0, 0, _player->GetObjectGuid());
             if (Item* guidItem = gemGuids[i] ? _player->GetItemByGuid(gemGuids[i]) : nullptr)
-                _player->DestroyItem(guidItem->GetBagSlot(), guidItem->GetSlot(), true);
+            {
+                uint32 count = 1;                           // one gem of the stack
+                _player->DestroyItemCount(*guidItem, count, true);
+            }
         }
     }
 

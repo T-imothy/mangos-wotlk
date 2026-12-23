@@ -459,7 +459,7 @@ inline bool SpellCancelsAuraEffect(SpellEntry const* spellInfo, SpellEntry const
     if (auraSpellInfo->HasAttribute(SPELL_ATTR_NO_IMMUNITIES))
         return false;
 
-    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
     {
         if (spellInfo->Effect[i] != SPELL_EFFECT_APPLY_AURA)
             continue;
@@ -890,6 +890,14 @@ inline bool IsSpellEffectsDamage(SpellEntry const& spellInfo, uint8 effectMask =
             return false;
     }
     return true;
+}
+
+inline bool IsSpellWithDamageEffect(SpellEntry const& spellInfo)
+{
+    for (uint32 i = EFFECT_INDEX_0; i < MAX_EFFECT_INDEX; ++i)
+        if (spellInfo.Effect[i] && IsSpellEffectDamage(spellInfo, SpellEffectIndex(i)))
+            return true;
+    return false;
 }
 
 inline bool IsBinarySpell(SpellEntry const& spellInfo, uint8 effectMask = EFFECT_MASK_ALL)
@@ -1711,6 +1719,14 @@ inline bool IsDispelSpell(SpellEntry const* spellInfo)
     return IsSpellHaveEffect(spellInfo, SPELL_EFFECT_DISPEL);
 }
 
+inline bool IsDispelOnlySpell(SpellEntry const* spellInfo)
+{
+    for (uint32 effect : spellInfo->Effect)
+        if (effect != SPELL_EFFECT_NONE && effect != SPELL_EFFECT_DISPEL)
+            return false;
+    return IsDispelSpell(spellInfo);
+}
+
 inline bool isSpellBreakStealth(SpellEntry const* spellInfo)
 {
     return !spellInfo->HasAttribute(SPELL_ATTR_EX_ALLOW_WHILE_STEALTHED);
@@ -1731,6 +1747,21 @@ SpellCastResult GetErrorAtShapeshiftedCast(SpellEntry const* spellInfo, uint32 f
 inline bool IsChanneledSpell(SpellEntry const* spellInfo)
 {
     return spellInfo->HasAttribute(SPELL_ATTR_EX_IS_CHANNELED) || spellInfo->HasAttribute(SPELL_ATTR_EX_IS_SELF_CHANNELED);
+}
+
+// part of the duration of a channel taken by one period of its aura that casts the given spell, 1 without such an aura
+inline float GetPeriodicTriggerShare(SpellEntry const* channelInfo, uint32 triggeredSpellId)
+{
+    int32 duration = GetSpellDuration(channelInfo);
+    for (int i = 0; i < MAX_EFFECT_INDEX; ++i)
+    {
+        if (channelInfo->EffectApplyAuraName[i] == SPELL_AURA_PERIODIC_TRIGGER_SPELL && channelInfo->EffectTriggerSpell[i] == triggeredSpellId)
+        {
+            int32 period = int32(channelInfo->EffectAmplitude[i]);
+            return period > 0 && period < duration ? float(period) / duration : 1.f;
+        }
+    }
+    return 1.f;
 }
 
 inline bool IsNeedCastSpellAtFormApply(SpellEntry const* spellInfo, ShapeshiftForm form)
@@ -1762,11 +1793,13 @@ inline bool IsIgnoreLosSpell(SpellEntry const* spellInfo)
 
     switch (spellInfo->Id)
     {
-        case 36795:                                 // Cannon Channel
+        case 8733:                                  // Blessing of Blackfathom - potentially hints at trap GO casts not respecting los
+        case 8735:                                  // Blackfathom Teleport - same
+        case 24742:                                 // Magic Wings
         case 31628:                                 // Green Beam
         case 31630:                                 // Green Beam
         case 31631:                                 // Green Beam
-        case 24742:                                 // Magic Wings
+        case 36795:                                 // Cannon Channel
         case 40639:                                 // Arcane Beam - Channel target inside gameobject
         case 42867:                                 // both need LOS, likely TARGET_UNIT should use LOS ignore from normal radius, not per-effect radius WIP
             return true;
@@ -1887,6 +1920,9 @@ inline uint32 GetDispellMask(DispelType dispel)
     // If dispell all
     if (dispel == DISPEL_ALL)
         return DISPEL_ALL_MASK;
+    // a few spells have -1 as dispel type: no aura has it
+    if (uint32(dispel) >= 32)
+        return 0;
     return (1 << dispel);
 }
 

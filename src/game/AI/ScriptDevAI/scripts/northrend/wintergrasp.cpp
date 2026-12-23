@@ -80,7 +80,7 @@ struct npc_spirit_guide_wintergraspAI : public ScriptedAI
             if (!m_battlefield)
             {
                 // attempt to initialize the opvp
-                OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(m_creature->GetZoneId());
+                OutdoorPvP* outdoorPvP = m_creature->GetMap()->GetOutdoorPvPMgr().GetScript(m_creature->GetZoneId());
                 if (outdoorPvP && outdoorPvP->IsBattlefield())
                     m_battlefield = (Battlefield*)outdoorPvP;
                 else
@@ -155,7 +155,7 @@ struct go_vehicle_teleporter : public GameObjectAI
             if (!m_battlefield)
             {
                 // attempt to initialize the opvp
-                OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(m_gameobject->GetZoneId());
+                OutdoorPvP* outdoorPvP = m_go->GetMap()->GetOutdoorPvPMgr().GetScript(m_gameobject->GetZoneId());
                 if (outdoorPvP && outdoorPvP->IsBattlefield())
                     m_battlefield = (Battlefield*)outdoorPvP;
                 else
@@ -177,9 +177,9 @@ struct go_vehicle_teleporter : public GameObjectAI
                     if ((m_battlefield->GetDefender() == ALLIANCE && vehicle->HasAura(SPELL_ALLIANCE_FLAG)) ||
                         (m_battlefield->GetDefender() == HORDE && vehicle->HasAura(SPELL_HORDE_FLAG)))
                     {
-                        // teleport to the trigger which is furthest away
-                        if (Unit* target = GetTeleportTarget(vehicle))
-                            vehicle->CastSpell(target, SPELL_TELEPORT_VEHICLE, TRIGGERED_OLD_TRIGGERED);
+                        // teleport to the trigger which is furthest away: it casts the spell on the vehicle, which goes to the caster
+                        if (Unit* trigger = GetTeleportTarget(vehicle))
+                            trigger->CastSpell(vehicle, SPELL_TELEPORT_VEHICLE, TRIGGERED_OLD_TRIGGERED);
                     }
                 }
             }
@@ -218,11 +218,8 @@ bool ProcessEventId_event_go_tower_destroy(uint32 uiEventId, Object* pSource, Ob
     return false;
 }
 
-/*######
-## spell_teleport_lake_wintergrasp - 58622
-######*/
-
-struct spell_teleport_lake_wintergrasp : public SpellScript
+// 58622 - Teleport to Lake Wintergrasp
+struct TeleportToLakeWintergrasp : public SpellScript
 {
     void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
     {
@@ -233,7 +230,7 @@ struct spell_teleport_lake_wintergrasp : public SpellScript
         if (!target || !target->IsPlayer())
             return;
 
-        OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(ZONE_ID_WINTERGRASP);
+        OutdoorPvP* outdoorPvP = target->GetMap()->GetOutdoorPvPMgr().GetScript(ZONE_ID_WINTERGRASP);
         if (outdoorPvP && outdoorPvP->IsBattlefield())
         {
             Player* player = static_cast<Player*>(target);
@@ -256,11 +253,8 @@ struct spell_teleport_lake_wintergrasp : public SpellScript
     }
 };
 
-/*######
-## spell_build_wintergrasp_vehicle - 56659, 56662, 56664, 56666, 56668, 56670, 61409
-######*/
-
-struct spell_build_wintergrasp_vehicle : public SpellScript
+// 56659, 56662, 56664, 56666, 56668, 56670, 61409 - Build X Vehicle (Force)
+struct BuildWintergraspVehicleForce : public SpellScript
 {
     void OnEffectExecute(Spell* spell, SpellEffectIndex effIdx) const override
     {
@@ -275,6 +269,37 @@ struct spell_build_wintergrasp_vehicle : public SpellScript
         uint32 spellId = spell->m_spellInfo->CalculateSimpleValue(effIdx);
 
         target->CastSpell(target, spellId, TRIGGERED_NONE);
+    }
+};
+
+// 56575, 56661, 56663, 56665, 56667, 56669, 61408 - Build X Vehicle
+struct BuildWintergraspVehicle : public SpellScript
+{
+    SpellCastResult OnCheckCast(Spell* spell, bool /*strict*/) const override
+    {
+        Unit* caster = spell->GetCaster();
+        if (caster->IsPlayer())
+        {
+            Player* player = static_cast<Player*>(caster);
+            Team playerTeam = player->GetTeam();
+            if (playerTeam == ALLIANCE)
+            {
+                if (player->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_WG_VEHICLE_A) >= player->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_WG_MAX_VEHICLE_A))
+                    return SPELL_FAILED_CUSTOM_ERROR;
+            }
+            else if (playerTeam == HORDE)
+            {
+                if (player->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_WG_VEHICLE_H) >= player->GetMap()->GetVariableManager().GetVariable(WORLD_STATE_WG_MAX_VEHICLE_H))
+                    return SPELL_FAILED_CUSTOM_ERROR;
+            }
+        }
+        return SPELL_CAST_OK;
+    }
+
+    void OnSpellCastResultOverride(SpellCastResult& result, uint32& param1, uint32& param2) const override
+    {
+        if (result == SPELL_FAILED_CUSTOM_ERROR)
+            param1 = SPELL_FAILED_CUSTOM_ERROR_42;
     }
 };
 
@@ -295,6 +320,7 @@ void AddSC_wintergrasp()
     pNewScript->pProcessEventId = &ProcessEventId_event_go_tower_destroy;
     pNewScript->RegisterSelf();
 
-    RegisterSpellScript<spell_teleport_lake_wintergrasp>("spell_teleport_lake_wintergrasp");
-    RegisterSpellScript<spell_build_wintergrasp_vehicle>("spell_build_wintergrasp_vehicle");
+    RegisterSpellScript<TeleportToLakeWintergrasp>("spell_teleport_lake_wintergrasp");
+    RegisterSpellScript<BuildWintergraspVehicleForce>("spell_build_wintergrasp_vehicle_force");
+    RegisterSpellScript<BuildWintergraspVehicle>("spell_build_wintergrasp_vehicle");
 }

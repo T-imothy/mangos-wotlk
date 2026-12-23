@@ -762,7 +762,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
         if (bg->HandleAreaTrigger(player, Trigger_ID))
             return;
     }
-    else if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(player->GetCachedZoneId()))
+    else if (OutdoorPvP* outdoorPvP = player->GetMap()->GetOutdoorPvPMgr().GetScript(player->GetCachedZoneId()))
     {
         if (outdoorPvP->HandleAreaTrigger(player, Trigger_ID))
             return;
@@ -793,7 +793,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
     }
 
     // teleport player (trigger requirement will be checked on TeleportTo)
-    player->TeleportTo(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, TELE_TO_NOT_LEAVE_TRANSPORT, at);
+    player->TeleportTo(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, 0, at);
 }
 
 void WorldSession::HandleUpdateAccountData(WorldPacket& recv_data)
@@ -805,7 +805,7 @@ void WorldSession::HandleUpdateAccountData(WorldPacket& recv_data)
 
     DEBUG_LOG("UAD: type %u, time %u, decompressedSize %u", type, timestamp, decompressedSize);
 
-    if (type > NUM_ACCOUNT_DATA_TYPES)
+    if (type >= NUM_ACCOUNT_DATA_TYPES)
         return;
 
     if (decompressedSize == 0)                              // erase
@@ -860,7 +860,7 @@ void WorldSession::HandleRequestAccountData(WorldPacket& recv_data)
 
     DEBUG_LOG("RAD: type %u", type);
 
-    if (type > NUM_ACCOUNT_DATA_TYPES)
+    if (type >= NUM_ACCOUNT_DATA_TYPES)
         return;
 
     AccountData* adata = GetAccountData(AccountDataType(type));
@@ -1044,6 +1044,7 @@ void WorldSession::HandleWorldTeleportOpcode(WorldPacket& recv_data)
 
     uint32 time;
     uint32 mapid;
+    ObjectGuid transportGuid;
     float PositionX;
     float PositionY;
     float PositionZ;
@@ -1051,6 +1052,7 @@ void WorldSession::HandleWorldTeleportOpcode(WorldPacket& recv_data)
 
     recv_data >> time;                                      // time in m.sec.
     recv_data >> mapid;
+    recv_data >> transportGuid;                             // client always sends 0
     recv_data >> PositionX;
     recv_data >> PositionY;
     recv_data >> PositionZ;

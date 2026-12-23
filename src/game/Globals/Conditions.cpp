@@ -108,7 +108,7 @@ uint8 const* ConditionTargets = &ConditionTargetsInternal[3];
 // Checks if player meets the condition
 bool ConditionEntry::Meets(WorldObject const* target, Map const* map, WorldObject const* source, ConditionSource conditionSourceType) const
 {
-    DEBUG_LOG("Condition-System: Check condition %u, type %i - called from %s with params target: %s, map %i, source %s",
+    DEBUG_FILTER_LOG(LOG_FILTER_CONDITIONS, "Condition-System: Check condition %u, type %i - called from %s with params target: %s, map %i, source %s",
               m_entry, m_condition, conditionSourceToStr[conditionSourceType], target ? target->GetGuidStr().c_str() : "<nullptr>", map ? map->GetId() : -1, source ? source->GetGuidStr().c_str() : "<nullptr>");
 
     if (m_flags & CONDITION_FLAG_SWAP_TARGETS)
@@ -116,7 +116,7 @@ bool ConditionEntry::Meets(WorldObject const* target, Map const* map, WorldObjec
 
     if (!CheckParamRequirements(target, map, source))
     {
-        sLog.outErrorDb("CONDITION %u type %u used with bad parameters, called from %s, used with target: %s, map %i, source %s",
+        DETAIL_FILTER_LOG(LOG_FILTER_CONDITIONS, "CONDITION %u type %u used with bad parameters, called from %s, used with target: %s, map %i, source %s",
             m_entry, m_condition, conditionSourceToStr[conditionSourceType], target ? target->GetGuidStr().c_str() : "<nullptr>", map ? map->GetId() : -1, source ? source->GetGuidStr().c_str() : "<nullptr>");
         return false;
     } 
@@ -502,8 +502,10 @@ bool inline ConditionEntry::Evaluate(WorldObject const* target, Map const* map, 
                 sLog.outErrorDb("CONDITION_PVP_SCRIPT (entry %u) is used on non player target. Target is %s", m_entry, target->GetGuidStr().c_str());
                 return false;
             }
+            if (!map)
+                map = source ? source->GetMap() : target->GetMap();
             Player* player = (Player*)target;
-            if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(m_value1))
+            if (OutdoorPvP* outdoorPvP = map->GetOutdoorPvPMgr().GetScript(m_value1))
                 return outdoorPvP->IsConditionFulfilled(player, m_value2, source, conditionSourceType);
             else if (player->InBattleGround() && player->GetZoneId() == m_value1)
             {

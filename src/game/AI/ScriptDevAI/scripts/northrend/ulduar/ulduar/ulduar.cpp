@@ -670,10 +670,7 @@ void instance_ulduar::SetData(uint32 uiType, uint32 uiData)
                     case 2: if (Unit* steel = GetSingleCreatureFromStorage(NPC_STEELBREAKER)) DoBroadcastText(SAY_STEEL_AGGRO, steel); break;
                 }
 
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_BRUNDIR, true);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_MOLGEIM, true);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_STEELBREAKER, true);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_STUNNED, true);
+                instance->GetVariableManager().SetVariable(WORLD_STATE_IRON_COUNCIL_BRUNDIR_LIGHTNING_SPELL_HIT, 0);
             }
             else if (uiData == FAIL)
                 if (GameObject* door = GetSingleGameObjectFromStorage(GO_IRON_ENTRANCE_DOOR))
@@ -686,13 +683,6 @@ void instance_ulduar::SetData(uint32 uiType, uint32 uiData)
                 DoRespawnGameObject(instance->IsRegularDifficulty() ? GO_CACHE_OF_LIVING_STONE_10 : GO_CACHE_OF_LIVING_STONE_25, 30 * MINUTE);
                 DoUseDoorOrButton(GO_KOLOGARN_BRIDGE);
 
-            }
-            else if (uiData == IN_PROGRESS)
-            {
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_RUBBLE, false);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_DISARMED, false);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_LOOKS_KILL, true);
-                SetSpecialAchievementCriteria(TYPE_ACHIEV_OPEN_ARMS, true);
             }
             break;
         case TYPE_AURIAYA:
@@ -1449,15 +1439,6 @@ bool instance_ulduar::CheckAchievementCriteriaMeet(uint32 uiCriteriaId, Player c
         case ACHIEV_CRIT_NINE_LIVES_N:
         case ACHIEV_CRIT_NINE_LIVES_H:
             return m_abAchievCriteria[TYPE_ACHIEV_NINE_LIVES];
-        case ACHIEV_CRIT_STUNNED_BRUND_N:
-        case ACHIEV_CRIT_STUNNED_STEEL_N:
-        case ACHIEV_CRIT_STUNNED_MOLG_N:
-        case ACHIEV_CRIT_STUNNED_BRUND_H:
-        case ACHIEV_CRIT_STUNNED_STEEL_H:
-        case ACHIEV_CRIT_STUNNED_MOLG_H:
-            if (GetData(TYPE_ASSEMBLY) == SPECIAL)
-                return m_abAchievCriteria[TYPE_ACHIEV_STUNNED];
-            [[fallthrough]];
         case ACHIEV_CRIT_SHATTERED_N:
         case ACHIEV_CRIT_SHATTERED_H:
             return m_abAchievCriteria[TYPE_ACHIEV_SHATTERED];
@@ -1485,18 +1466,6 @@ bool instance_ulduar::CheckAchievementCriteriaMeet(uint32 uiCriteriaId, Player c
         case ACHIEV_CRIT_NERF_ENG_N:
         case ACHIEV_CRIT_NERF_ENG_H:
             return m_abAchievCriteria[TYPE_ACHIEV_NERF_ENG];
-        case ACHIEV_CRIT_RUBBLE_ROLL_N:
-        case ACHIEV_CRIT_RUBBLE_ROLL_H:
-            return m_abAchievCriteria[TYPE_ACHIEV_RUBBLE];
-        case ACHIEV_CRIT_LOOKS_KILL_N:
-        case ACHIEV_CRIT_LOOKS_KILL_H:
-            return m_abAchievCriteria[TYPE_ACHIEV_LOOKS_KILL];
-        case ACHIEV_CRIT_OPEN_ARMS_N:
-        case ACHIEV_CRIT_OPEN_ARMS_H:
-            return m_abAchievCriteria[TYPE_ACHIEV_OPEN_ARMS];
-        case ACHIEV_CRIT_DISARMED_N:
-        case ACHIEV_CRIT_DISARMED_H:
-            return m_abAchievCriteria[TYPE_ACHIEV_DISARMED];
         case ACHIEV_CRIT_RARE_CACHE_N:
         case ACHIEV_CRIT_RARE_CACHE_H:
             return GetData(TYPE_HODIR_HARD) == DONE;

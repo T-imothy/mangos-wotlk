@@ -818,6 +818,48 @@ Unit::SpellProcEventTriggerCheck Unit::IsTriggeredAtSpellProcEvent(ProcExecution
     if (!canProc[EFFECT_INDEX_0] && !canProc[EFFECT_INDEX_1] && !canProc[EFFECT_INDEX_2])
         return SpellProcEventTriggerCheck::SPELL_PROC_TRIGGER_FAILED;
 
+    if (spellProto->HasAttribute(SPELL_ATTR_EX2_PROC_COOLDOWN_ON_FAILURE))
+    {
+        // with a proc cooldown, a channel whose own hit can proc the aura makes the one roll of the channel itself: the spells
+        // it casts make none, also when the proc cooldown keeps the channel from rolling
+        if (data.spell && spellProcEvent && spellProcEvent->cooldown && IsChanneledSpell(data.spell->m_spellInfo))
+            for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                if (Aura* aura = holder->m_auras[i])
+                    data.spell->RegisterAuraProc(aura);
+
+        // a failed roll arms the proc cooldown as a success does, so no roll is made while it runs
+        if (!holder->IsProcReady(GetMap()->GetCurrentClockTime()))
+            return SpellProcEventTriggerCheck::SPELL_PROC_TRIGGER_FAILED;
+
+        // the spells cast by a channel share its chance: with a proc cooldown, the first of them to get here makes the one roll of
+        // the channel while it lasts; without one, each of them rolls with the chance divided by the number of periods of the channel
+        if (data.spell)
+        {
+            SpellEntry const* channelInfo = data.spell->GetTriggeredByAuraSpellInfo();
+            if (channelInfo && IsChanneledSpell(channelInfo))
+            {
+                if (spellProcEvent && spellProcEvent->cooldown)
+                {
+                    Unit* caster = data.spell->GetCaster();
+                    Spell* channel = caster ? caster->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
+                    if (!channel || channel->m_spellInfo->Id != channelInfo->Id)
+                        return SpellProcEventTriggerCheck::SPELL_PROC_TRIGGER_FAILED;
+
+                    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        if (Aura* aura = holder->m_auras[i])
+                            if (channel->IsAuraProcced(aura))
+                                return SpellProcEventTriggerCheck::SPELL_PROC_TRIGGER_FAILED;
+
+                    for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+                        if (Aura* aura = holder->m_auras[i])
+                            channel->RegisterAuraProc(aura);
+                }
+                else
+                    chance *= GetPeriodicTriggerShare(channelInfo, data.spell->m_spellInfo->Id);
+            }
+        }
+    }
+
     if (roll_chance_f(chance))
         return SpellProcEventTriggerCheck::SPELL_PROC_TRIGGER_OK;
     else
@@ -4159,9 +4201,9 @@ SpellAuraProcResult Unit::HandleMechanicImmuneResistanceAuraProc(ProcExecutionDa
 
 SpellAuraProcResult Unit::HandleModDamageFromCasterAuraProc(ProcExecutionData& data)
 {
-    Unit* pVictim = data.victim; Aura* triggeredByAura = data.triggeredByAura;
+    Unit* pVictim = data.target; Aura* triggeredByAura = data.triggeredByAura;
     // Compare casters
-    return triggeredByAura->GetCasterGuid() == pVictim->GetObjectGuid() ? SPELL_AURA_PROC_OK : SPELL_AURA_PROC_FAILED;
+    return (pVictim && triggeredByAura->GetCasterGuid() == pVictim->GetObjectGuid()) ? SPELL_AURA_PROC_OK : SPELL_AURA_PROC_FAILED;
 }
 
 SpellAuraProcResult Unit::HandleAddFlatModifierAuraProc(ProcExecutionData& data)
@@ -4177,10 +4219,13 @@ SpellAuraProcResult Unit::HandleAddFlatModifierAuraProc(ProcExecutionData& data)
     }
     else if (spellProto->Id == 53695 || spellProto->Id == 53696)   // Judgements of the Just
     {
-        if (!spellInfo)
+        // effect 0 procs from the Judgement damage spells (spell_proc_event family mask);
+        // effects 1 and 2 match Hammer of Justice and Seal of Justice through their own class masks
+        if (!spellInfo || triggeredByAura->GetEffIndex() != EFFECT_INDEX_0)
             return SPELL_AURA_PROC_FAILED;
 
-        if (spellInfo->Id != 54158)
+        // the debuff goes on the target when the Judgement damage hits, not at its cast end
+        if (data.procExtra & PROC_EX_CAST_END)
             return SPELL_AURA_PROC_FAILED;
 
         int bp = triggeredByAura->GetModifier()->m_amount;
@@ -4227,6 +4272,10 @@ SpellAuraProcResult Unit::HandleModDamagePercentDoneAuraProc(ProcExecutionData& 
     std::array<int32, MAX_EFFECT_INDEX>& basepoints = data.basepoints;
     int32 triggeredSpellId = data.triggeredSpellId;
 
+    // the charges of a damage done modifier are only used by spells that deal damage
+    if (triggeredByAura->GetHolder()->GetAuraCharges() > 0 && spellInfo && !IsSpellWithDamageEffect(*spellInfo))
+        return SPELL_AURA_PROC_CANT_TRIGGER;
+
     // Aspect of the Viper
     if (spellProto->SpellFamilyName == SPELLFAMILY_HUNTER && spellProto->SpellFamilyFlags & uint64(0x4000000000000))
     {
@@ -4241,7 +4290,7 @@ SpellAuraProcResult Unit::HandleModDamagePercentDoneAuraProc(ProcExecutionData& 
         triggeredSpellId = 34075;
     }
     // Arcane Blast
-    else if (spellProto->Id == 36032 && spellProto->SpellFamilyName == SPELLFAMILY_MAGE && spellProto->SpellIconID == 2294)
+    else if (spellProto->Id == 36032 && spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_MAGE && spellInfo->SpellIconID == 2294)
         // prevent proc from self(spell that triggered this aura)
         return SPELL_AURA_PROC_FAILED;
 
@@ -4374,6 +4423,16 @@ SpellAuraProcResult Unit::HandlePeriodicAuraProc(ProcExecutionData& data)
             }
             break;
     }
+
+    return SPELL_AURA_PROC_OK;
+}
+
+SpellAuraProcResult Unit::HandleNULLProc(ProcExecutionData& data)
+{
+    // no proc handler for this aura type, its proc only spends a charge
+    // but the charges of an aura with a spell modifier are spent by the spells that use the modifier
+    if (data.triggeredByAura->GetHolder()->HasChargedSpellModifier())
+        return SPELL_AURA_PROC_CANT_TRIGGER;
 
     return SPELL_AURA_PROC_OK;
 }

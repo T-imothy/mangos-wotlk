@@ -479,6 +479,7 @@ ChatCommand* ChatHandler::getCommandTable()
     {
         { "stats",          SEC_GAMEMASTER,     true,  &ChatHandler::HandleLootStatsCommand,           "", nullptr },
         { "fullstats",      SEC_GAMEMASTER,     true,  &ChatHandler::HandleLootFullStatsCommand,       "", nullptr },
+        { "show",           SEC_GAMEMASTER,     false, &ChatHandler::HandleLootShowCommand,            "", nullptr },
 
         { nullptr,          0,                  false, nullptr,                                        "", nullptr }
     };
@@ -597,7 +598,6 @@ ChatCommand* ChatHandler::getCommandTable()
         { "whisper",        SEC_MODERATOR,      false, &ChatHandler::HandleNpcWhisperCommand,          "", nullptr },
         { "yell",           SEC_MODERATOR,      false, &ChatHandler::HandleNpcYellCommand,             "", nullptr },
         { "tame",           SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcTameCommand,             "", nullptr },
-        { "showloot",       SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcShowLootCommand,         "", nullptr },
         { "tempspawn",      SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcTempSpawn,               "", nullptr },
         { "evade",          SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcEvade,                   "", nullptr },
         { "despawn",        SEC_GAMEMASTER,     false, &ChatHandler::HandleNpcDespawn,                 "", nullptr },
@@ -1099,9 +1099,6 @@ ChatCommand* ChatHandler::getCommandTable()
         { "mmap",           SEC_GAMEMASTER,     false, nullptr,                                        "", mmapCommandTable },
         { "worldstate",     SEC_ADMINISTRATOR,  false, nullptr,                                        "", worldStateTable },
         { "loot",           SEC_GAMEMASTER,     true,  nullptr,                                        "", lootCommandTable },
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-        { "bot",            SEC_PLAYER,         false, &ChatHandler::HandlePlayerbotCommand,           "", nullptr },
-#endif
 
         { nullptr,             0,                  false, nullptr,                                           "", nullptr }
     };
@@ -3057,7 +3054,8 @@ GameObject* ChatHandler::GetGameObjectWithGuid(uint32 lowguid, uint32 entry) con
 
     Player* pl = m_session->GetPlayer();
 
-    return pl->GetMap()->GetGameObject(ObjectGuid(HIGHGUID_GAMEOBJECT, entry, lowguid));
+    GameObjectInfo const* goInfo = ObjectMgr::GetGameObjectInfo(entry);
+    return pl->GetMap()->GetGameObject(ObjectGuid(goInfo ? goInfo->GetHighGuid() : HIGHGUID_GAMEOBJECT, entry, lowguid));
 }
 
 enum SpellLinkType
@@ -3208,7 +3206,10 @@ ObjectGuid ChatHandler::ExtractGuidFromLink(char** text)
                 return ObjectGuid();
 
             if (GameObjectData const* data = sObjectMgr.GetGOData(lowguid))
-                return ObjectGuid(HIGHGUID_GAMEOBJECT, data->id, lowguid);
+            {
+                GameObjectInfo const* goInfo = ObjectMgr::GetGameObjectInfo(data->id);
+                return ObjectGuid(goInfo ? goInfo->GetHighGuid() : HIGHGUID_GAMEOBJECT, data->id, lowguid);
+            }
             return ObjectGuid();
         }
     }
@@ -3992,9 +3993,11 @@ bool ChatHandler::HandleAccountOnlineListCommand(char* args)
     if (!ExtractOptUInt32(&args, limit, 100))
         return false;
 
-    ///- Get the list of accounts ID logged to the realm
-    //                                              0            1         2        3        4
-    auto queryResult = LoginDatabase.PQuery("SELECT distinct a.id, username, ip, gmlevel, expansion FROM account a join account_logons b on(a.id=b.accountId) WHERE active_realm_id = %u", realmID);
+    ///- Get the list of accounts ID logged to the realm, with the IP of their last logon
+    //                                              0     1         2   3        4
+    auto queryResult = LoginDatabase.PQuery("SELECT a.id, username, ip, gmlevel, expansion FROM account a "
+                                            "JOIN (SELECT accountId, MAX(id) AS lastId FROM account_logons GROUP BY accountId) l ON l.accountId = a.id "
+                                            "JOIN account_logons b ON b.id = l.lastId WHERE active_realm_id = %u", realmID);
 
     return ShowAccountListHelper(std::move(queryResult), &limit);
 }

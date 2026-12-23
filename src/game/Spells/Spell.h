@@ -573,6 +573,7 @@ class Spell
         SpellCastResult CheckPower(bool strict);
         SpellCastResult CheckOrTakeRunePower(bool take, bool hit);
         SpellCastResult CheckCasterAuras(uint32& param1) const;
+        bool HasAuraToDispel(Unit const* target) const;     // true when a dispel effect of the spell removes an aura of the unit it hits
 
         bool CheckSpellCancelsAuraEffect(AuraType auraType, uint32& param1) const;
         bool CheckSpellCancelsCharm(uint32& param1) const;
@@ -631,6 +632,7 @@ class Spell
         void SendSpellGo();
         void SendSpellCooldown();
         void SendInterrupted(SpellCastResult result) const;
+        void SendSpellFailedOther(SpellCastResult result) const;
         void SendChannelUpdate(uint32 time, uint32 lastTick = 0) const;
         void SendChannelStart(uint32 duration);
 
@@ -643,7 +645,7 @@ class Spell
         // void HandleAddAura(Unit* Target);
 
         void SetCastItem(Item* item);
-        Item* GetCastItem() { return m_CastItem; }
+        Item* GetCastItem() const;
 
         SpellEntry const* m_spellInfo;
         SpellEntry const* m_triggeredBySpellInfo;
@@ -932,7 +934,8 @@ class Spell
         std::pair<float, float> GetMinMaxRange(bool strict);
 
         Unit* m_caster;
-        Item* m_CastItem;
+        ObjectGuid m_castItemGuid;                          // the item is looked up in its owner's inventory at each use
+        ObjectGuid m_castItemOwnerGuid;
         bool m_itemCastSpell;
         ObjectGuid m_forwardedCastItemGuid;
 
@@ -1002,7 +1005,6 @@ class Spell
         // Spell trigger system
         //******************************************
         bool   m_canTrigger;                                // Can start trigger (m_IsTriggeredSpell can`t use for this)
-        uint8  m_negativeEffectMask;                        // Use for avoid sent negative spell procs for additional positive effects only targets
         void prepareDataForTriggerSystem();
         void PrepareMasksForProcSystem(uint8 effectMask, uint32& procAttacker, uint32& procVictim, WorldObject* caster, WorldObject* target);
 
@@ -1055,6 +1057,7 @@ class Spell
         bool IsAliveUnitPresentInTargetList();
         bool IsValidDeadOrAliveTarget(Unit const* unit) const;
         SpellCastResult CanOpenLock(SpellEffectIndex effIndex, uint32 lockid, SkillType& skillId, int32& reqSkillValue, int32& skillValue);
+        bool IsOpenLockEffectTarget(GameObject const* go) const;
         void ProcSpellAuraTriggers();
         bool CanExecuteTriggersOnHit(uint8 effMask, SpellEntry const* triggeredByAura, bool auraTarget) const;
         uint64 CalculateDelayMomentForDst() const;

@@ -122,12 +122,10 @@ class OutdoorPvPTF : public OutdoorPvP
         friend class OutdoorPvPMgr;
 
     public:
-        OutdoorPvPTF();
+        OutdoorPvPTF(Map& map, OutdoorPvPMgr& mgr);
 
         void HandlePlayerEnterZone(Player* player, bool isMainZone) override;
         void HandlePlayerLeaveZone(Player* player, bool isMainZone) override;
-        void FillInitialWorldStates(WorldPacket& data, uint32& count) override;
-        void SendRemoveWorldStates(Player* player) override;
 
         bool HandleEvent(uint32 eventId, Object* source, Object* target) override;
         void HandleObjectiveComplete(uint32 eventId, const PlayerList& players, Team team) override;
@@ -135,6 +133,8 @@ class OutdoorPvPTF : public OutdoorPvP
         void HandleGameObjectCreate(GameObject* go) override;
         void Update(uint32 diff) override;
 
+        static void BuffPlayer(Player* player, uint32 zoneOwner);
+        static void UnBuffPlayer(Player* player);
     private:
         void UpdateTimerWorldState();
         void CalculateTimerWorldStateValues(uint32& firstDigit, uint32& secondDigit, uint32& hoursLeft);
@@ -146,7 +146,7 @@ class OutdoorPvPTF : public OutdoorPvP
         void UnlockZone();
 
         void LockTowers(const WorldObject* objRef);
-        void ResetTowers(const WorldObject* objRef);
+        void ResetTowers();
 
         uint32 m_towerWorldState[MAX_TF_TOWERS];
         uint32 m_zoneWorldState;
@@ -156,9 +156,6 @@ class OutdoorPvPTF : public OutdoorPvP
 
         uint32 m_zoneLockTimer;
         //uint32 m_zoneUpdateTimer;
-
-        uint8 m_towersAlliance;
-        uint8 m_towersHorde;
 
         ObjectGuid m_towerBanners[MAX_TF_TOWERS];
 };

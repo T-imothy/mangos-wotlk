@@ -89,6 +89,7 @@ class SessionAnticheatInterface
         virtual void TimeSkipped(const ObjectGuid &mover, uint32 ms) = 0;
         virtual bool ExtrapolateMovement(MovementInfo const& mi, uint32 diffMs, Position &pos) = 0;
         virtual bool SpeedChangeAck(MovementInfo &mi, const WorldPacket &packet, float newSpeed) = 0;
+        virtual bool HeightChangeAck(MovementInfo &mi, const WorldPacket &packet, float newHeight) = 0;
         virtual bool IsInKnockBack() const = 0;
         virtual void KnockBack(float speedxy, float speedz, float cos, float sin) = 0;
         virtual void OnExplore(const AreaTableEntry *p) = 0;
@@ -96,6 +97,9 @@ class SessionAnticheatInterface
 
         virtual void OrderSent(uint16 opcode, uint32 counter) = 0;
         virtual void OrderAck(uint16 opcode, uint32 counter) = 0;
+
+        // an action its client sent for a character that another unit controls (charm, mind control)
+        virtual void CharmedAction(uint16 opcode) = 0;
 
         // warden
         virtual void WardenPacket(WorldPacket &packet) = 0;
@@ -275,6 +279,7 @@ class NullSessionAnticheat : public SessionAnticheatInterface
         virtual void TimeSkipped(const ObjectGuid & /*mover*/, uint32 /*ms*/) override {}
         virtual bool ExtrapolateMovement(MovementInfo const& /*mi*/, uint32 /*diffMs*/, Position & /*pos*/) override { return false; }
         virtual bool SpeedChangeAck(MovementInfo &, const WorldPacket &, float) override { return true; }
+        virtual bool HeightChangeAck(MovementInfo &, const WorldPacket &, float) override { return true; }
         virtual bool IsInKnockBack() const override { return _inKnockBack; }
         virtual void KnockBack(float /*speedxy*/, float /*speedz*/, float /*cos*/, float /*sin*/) override { _inKnockBack = true; }
         virtual void OnExplore(const AreaTableEntry *) override {}
@@ -282,6 +287,7 @@ class NullSessionAnticheat : public SessionAnticheatInterface
 
         virtual void OrderSent(uint16, uint32) override {}
         virtual void OrderAck(uint16, uint32) override {}
+        virtual void CharmedAction(uint16) override {}
 
         // warden
         virtual void WardenPacket(WorldPacket &) override {}

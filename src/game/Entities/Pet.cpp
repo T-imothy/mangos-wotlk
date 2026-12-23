@@ -66,6 +66,9 @@ void Pet::RemoveFromWorld()
     ///- Remove the pet from the accessor
     if (IsInWorld())
     {
+        // before leaving the object store: the vehicle finds its passenger on the map to unboard it
+        ExitVehicle();
+
         if (!m_removed && !IsPlayerControlled())
             Unsummon(PET_SAVE_NOT_IN_SLOT, nullptr, false);
 
@@ -235,7 +238,7 @@ bool Pet::LoadPetFromDB(Player* owner, Position const& spawnPos, uint32 petentry
 
     CreatureCreatePos pos(owner->GetMap(), spawnPos.x, spawnPos.y, spawnPos.z, spawnPos.o, owner->GetPhaseMask());
 
-    uint32 guid = pos.GetMap()->GenerateLocalLowGuid(HIGHGUID_PET);
+    uint32 guid = pos.GetMap()->GenerateLocalLowGuid(HIGHGUID_PET, pet_number);
     if (!Create(guid, pos, creatureInfo, pet_number))
     {
         return false;
@@ -691,15 +694,21 @@ void Pet::Update(const uint32 diff)
 
 void Pet::RegenerateAll(uint32 diff)
 {
-    // regenerate focus for hunter pets or energy for deathknight's ghoul
-    m_regenTimer += diff;
-    if (m_regenTimer >= 4000)
+    // a pet that no player controls regenerates as any other creature
+    if (!IsPlayerControlled())
+        Creature::RegenerateAll(diff);
+    else
     {
-        if (!IsInCombat())
-            RegenerateHealth();
+        // regenerate focus for hunter pets or energy for deathknight's ghoul
+        m_regenTimer += diff;
+        if (m_regenTimer >= 4000)
+        {
+            if (!IsInCombat())
+                RegenerateHealth();
 
-        RegeneratePower(4.f);
-        m_regenTimer -= 4000;
+            RegeneratePower(4.f);
+            m_regenTimer -= 4000;
+        }
     }
 
     if (getPetType() != HUNTER_PET)
@@ -946,10 +955,9 @@ bool Pet::CreateBaseAtCreature(Creature* creature)
 
     CreatureCreatePos pos(creature, creature->GetOrientation());
 
-    uint32 guid = creature->GetMap()->GenerateLocalLowGuid(HIGHGUID_PET);
-
     BASIC_LOG("Create pet");
     uint32 pet_number = sObjectMgr.GeneratePetNumber();
+    uint32 guid = creature->GetMap()->GenerateLocalLowGuid(HIGHGUID_PET, pet_number);
     if (!Create(guid, pos, creature->GetCreatureInfo(), pet_number))
         return false;
 
@@ -1440,17 +1448,12 @@ void Pet::_SaveSpells()
             }
             continue;
             case PETSPELL_CHANGED:
+            case PETSPELL_NEW:
             {
                 SqlStatement stmt = CharacterDatabase.CreateStatement(delSpell, "DELETE FROM pet_spell WHERE guid = ? and spell = ?");
                 stmt.PExecute(m_charmInfo->GetPetNumber(), itr->first);
 
                 stmt = CharacterDatabase.CreateStatement(insSpell, "INSERT INTO pet_spell (guid,spell,active) VALUES (?, ?, ?)");
-                stmt.PExecute(m_charmInfo->GetPetNumber(), itr->first, uint32(itr->second.active));
-            }
-            break;
-            case PETSPELL_NEW:
-            {
-                SqlStatement stmt = CharacterDatabase.CreateStatement(insSpell, "INSERT INTO pet_spell (guid,spell,active) VALUES (?, ?, ?)");
                 stmt.PExecute(m_charmInfo->GetPetNumber(), itr->first, uint32(itr->second.active));
             }
             break;
@@ -1510,6 +1513,10 @@ void Pet::_LoadAuras(uint32 timediff)
                 sLog.outError("Unknown spell (spellid %u), ignore.", spellid);
                 continue;
             }
+
+            // passive auras are not saved: their source applies them again
+            if (IsPassiveSpell(spellproto))
+                continue;
 
             // do not load single target auras (unless they were cast by the player)
             if (casterGuid != GetObjectGuid() && sSpellMgr.IsSingleTargetSpell(spellproto))
@@ -2213,6 +2220,9 @@ bool Pet::Create(uint32 guidlow, CreatureCreatePos& cPos, CreatureInfo const* ci
     SetMap(cPos.GetMap());
     SetPhaseMask(cPos.GetPhaseMask(), false);
 
+    if (!guidlow)                                           // no free map guid counter, already logged
+        return false;
+
     Object::_Create(guidlow, guidlow, pet_number, HIGHGUID_PET);
 
     m_originalEntry = cinfo->Entry;
@@ -2322,15 +2332,6 @@ void Pet::CastOwnerTalentAuras()
     } // End Ferocious Inspiration Talent
 }
 
-void Pet::CastPetAura(PetAura const* aura)
-{
-    uint32 auraId = aura->GetAura(GetEntry());
-    if (!auraId)
-        return;
-
-    CastSpell(nullptr, auraId, TRIGGERED_OLD_TRIGGERED);
-}
-
 struct DoPetLearnSpell
 {
     DoPetLearnSpell(Pet& _pet) : pet(_pet) {}
@@ -2386,6 +2387,13 @@ void Pet::SetModeFlags(PetModeFlags mode)
 
 void Pet::RegenerateHealth()
 {
+    // a pet that no player controls heals as any other creature
+    if (!IsPlayerControlled())
+    {
+        Creature::RegenerateHealth();
+        return;
+    }
+
     if (!IsRegeneratingHealth())
         return;
 

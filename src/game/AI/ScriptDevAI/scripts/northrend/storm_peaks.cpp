@@ -29,6 +29,7 @@ EndContentData */
 
 #include "AI/ScriptDevAI/include/sc_common.h"
 #include "AI/ScriptDevAI/base/escort_ai.h"
+#include <Entities/Pet.h>
 
 /*######
 ## npc_floating_spirit
@@ -779,6 +780,59 @@ struct JokkumScriptcast : public SpellScript, public AuraScript
     }
 };
 
+// 55808 - Aid of the Earthen
+struct AidoftheEarthen : public SpellScript
+{
+    void OnCast(Spell* spell) const override
+    {
+        Unit* caster = spell->GetCaster();
+        if (!caster)
+            return;
+
+        if (Pet* guardian = caster->FindGuardianWithEntry(30036))
+            guardian->Unsummon(PET_SAVE_AS_DELETED, caster);
+    }
+
+    void OnSummon(Spell* spell, Creature* summon) const override
+    {
+        summon->SelectLevel(spell->GetCaster()->GetLevel());
+        summon->SetFactionTemporary(spell->GetCaster()->GetFaction());
+    }
+};
+
+// 56512 - Submeged State Aura
+struct SubmegedStateAura : public AuraScript
+{
+    void OnApply(Aura* aura, bool apply) const override
+    {
+        Unit* target = aura->GetTarget();
+        if (!target->IsCreature())
+            return;
+        if (apply)
+        {
+            Creature* worm = static_cast<Creature*>(target);
+            CharmInfo* charmInfo = worm->GetCharmInfo();
+            if (!charmInfo)
+                return;
+            worm->SetSpellList(3030102);
+            charmInfo->InitVehicleCreateSpells();
+            if (Player* player = dynamic_cast<Player*>(worm->GetCharmer()))
+                player->VehicleSpellInitialize();
+        }
+        else
+        {
+            Creature* worm = static_cast<Creature*>(target);
+            CharmInfo* charmInfo = worm->GetCharmInfo();
+            if (!charmInfo)
+                return;
+            worm->SetSpellList(3030101);
+            charmInfo->InitVehicleCreateSpells();
+            if (Player* player = dynamic_cast<Player*>(worm->GetCharmer()))
+                player->VehicleSpellInitialize();
+        }
+    }
+};
+
 
 void AddSC_storm_peaks()
 {
@@ -846,4 +900,6 @@ void AddSC_storm_peaks()
     RegisterSpellScript<JawsOfDeath>("spell_jaws_of_death");
     RegisterSpellScript<JokkumScriptcast>("spell_jokkum_scriptcast");
     RegisterSpellScript<InitialProtoDrake>("spell_initial_proto_drake");
+    RegisterSpellScript<AidoftheEarthen>("spell_aid_of_the_earthen");
+    RegisterSpellScript<SubmegedStateAura>("spell_submeged_state_aura");
 }

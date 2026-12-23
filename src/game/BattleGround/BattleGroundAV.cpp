@@ -62,8 +62,6 @@ void BattleGroundAV::HandleKillUnit(Creature* creature, Player* killer)
             RewardReputationToTeam(BG_AV_FACTION_ID_FROSTWOLF, m_repBoss, HORDE);
             RewardHonorToTeam(GetBonusHonorFromKill(BG_AV_KILL_BOSS), HORDE);
 
-            DoSendYellToTeam(TEAM_INDEX_ALLIANCE, LANG_BG_AV_A_GENERAL_DEAD, 0);
-
             EndBattleGround(HORDE);
             break;
         }
@@ -74,8 +72,6 @@ void BattleGroundAV::HandleKillUnit(Creature* creature, Player* killer)
 
             RewardReputationToTeam(BG_AV_FACTION_ID_STORMPIKE, m_repBoss, ALLIANCE);
             RewardHonorToTeam(GetBonusHonorFromKill(BG_AV_KILL_BOSS), ALLIANCE);
-
-            DoSendYellToTeam(TEAM_INDEX_HORDE, LANG_BG_AV_H_GENERAL_DEAD, 0);
 
             EndBattleGround(ALLIANCE);
             break;
@@ -520,8 +516,8 @@ void BattleGroundAV::ProcessPlayerDestroyedPoint(AVNodeIds node)
     PvpTeamIndex otherTeamIdx = GetOtherTeamIndex(ownerTeamIdx);
     Team ownerTeam = GetTeamIdByTeamIndex(ownerTeamIdx);
 
-    bool isTower = m_nodes[node].graveyardId == 0;
-    uint32 newState = 0;
+    bool isTower = !m_nodes[node].graveyardId;
+    uint32 newState = ownerTeam == ALLIANCE ? avNodeWorldStates[node].worldStateAlly : avNodeWorldStates[node].worldStateHorde;
 
     // despawn banner
     DestroyNode(node);
@@ -568,7 +564,7 @@ void BattleGroundAV::ProcessPlayerDestroyedPoint(AVNodeIds node)
 // Process mine owner change; mineId = 0 => Irondeep Mine; mineId = 1 => Coldtooth Mine;
 void BattleGroundAV::ChangeMineOwner(AVMineIds mineId, PvpTeamIndex newOwnerTeamIdx)
 {
-    // TODO changing the owner should result in setting respawntime to infinite for current creatures (they should fight the new ones), spawning new mine owners creatures and changing the chest - objects so that the current owning team can use them
+    // TODO changing the chest - objects so that the current owning team can use them
     if (m_mineOwner[mineId] == newOwnerTeamIdx)
         return;
 
@@ -579,8 +575,11 @@ void BattleGroundAV::ChangeMineOwner(AVMineIds mineId, PvpTeamIndex newOwnerTeam
     m_mineOwner[mineId] = newOwnerTeamIdx;
     GetBgMap()->GetVariableManager().SetVariable(avMineWorldStates[mineId][m_mineOwner[mineId]], WORLD_STATE_ADD);
 
-    SpawnEvent(static_cast<uint8>(BG_AV_MINE_EVENT) + static_cast<uint8>(mineId), newOwnerTeamIdx, true);
-    SpawnEvent(static_cast<uint8>(BG_AV_MINE_BOSSES) + static_cast<uint8>(mineId), newOwnerTeamIdx, true);
+    // the creatures of the previous owner stay and fight the new ones, but no longer respawn;
+    // a mine that goes back to neutral replaces them
+    bool despawnCreatures = newOwnerTeamIdx == TEAM_INDEX_NEUTRAL;
+    SpawnEvent(static_cast<uint8>(BG_AV_MINE_EVENT) + static_cast<uint8>(mineId), newOwnerTeamIdx, true, despawnCreatures);
+    SpawnEvent(static_cast<uint8>(BG_AV_MINE_BOSSES) + static_cast<uint8>(mineId), newOwnerTeamIdx, true, despawnCreatures);
 
     if (newOwnerTeamIdx == TEAM_INDEX_NEUTRAL)
         return;
@@ -621,7 +620,7 @@ bool BattleGroundAV::CanPlayerDoMineQuest(uint32 goEntry, Team team)
 void BattleGroundAV::PopulateNode(AVNodeIds node)
 {
     PvpTeamIndex teamIdx = m_nodes[node].owner;
-    bool isTower = m_nodes[node].graveyardId;
+    bool isTower = !m_nodes[node].graveyardId;
 
     if (!isTower && teamIdx != TEAM_INDEX_NEUTRAL)
     {
@@ -637,8 +636,8 @@ void BattleGroundAV::PopulateNode(AVNodeIds node)
 
         if (m_nodes[node].state == POINT_CONTROLLED) // we can spawn the current owner event
             SpawnEvent(static_cast<uint8>(BG_AV_MAX_NODES) + static_cast<uint8>(node), static_cast<uint8>(teamIdx) * static_cast<uint8>(BG_AV_MAX_GRAVETYPES) + graveDefenderType, true);
-        else // we despawn the event from the prevowner
-            SpawnEvent(static_cast<uint8>(BG_AV_MAX_NODES) + static_cast<uint8>(node), static_cast<uint8>(m_nodes[node].prevOwner) * static_cast<uint8>(BG_AV_MAX_GRAVETYPES) + graveDefenderType, false);
+        else // the defenders of the previous owner stay and fight, but no longer respawn
+            SpawnEvent(static_cast<uint8>(BG_AV_MAX_NODES) + static_cast<uint8>(node), m_activeEvents[static_cast<uint8>(BG_AV_MAX_NODES) + static_cast<uint8>(node)], false, false);
     }
     SpawnEvent(node, (static_cast<uint8>(teamIdx) * static_cast<uint8>(BG_AV_MAX_STATES)) + static_cast<uint8>(m_nodes[node].state), true);
 }
@@ -695,7 +694,7 @@ void BattleGroundAV::ProcessPlayerDefendsPoint(Player* player, AVNodeIds node)
         return;
     }
 
-    bool isTower = m_nodes[node].graveyardId;
+    bool isTower = !m_nodes[node].graveyardId;
 
     uint32 newState  = teamIdx == TEAM_INDEX_ALLIANCE ? avNodeWorldStates[node].worldStateAlly : avNodeWorldStates[node].worldStateHorde;
 
@@ -705,6 +704,11 @@ void BattleGroundAV::ProcessPlayerDefendsPoint(Player* player, AVNodeIds node)
     uint32 objId     = isTower ? 64 : 65;
 
     // process world state
+    if (!isTower)
+    {
+        // give the graveyard back to its owner
+        GetBgMap()->GetGraveyardManager().SetGraveYardLinkTeam(avNodeDefaults[node].graveyardId, BG_AV_ZONE_MAIN, GetTeamIdByTeamIndex(teamIdx));
+    }
 
     // send yell and sound
     DoSendYellToTeam(teamIdx, yellId, node);
@@ -732,7 +736,7 @@ void BattleGroundAV::ProcessPlayerAssaultsPoint(Player* player, AVNodeIds node)
     if (m_nodes[node].owner == teamIdx || teamIdx == m_nodes[node].totalOwner)
         return;
 
-    bool isTower = m_nodes[node].graveyardId;
+    bool isTower = !m_nodes[node].graveyardId;
 
     uint32 newState     = teamIdx == TEAM_INDEX_ALLIANCE ? avNodeWorldStates[node].worldStateAllyGrey : avNodeWorldStates[node].worldStateHordeGrey;
     uint32 scoreType    = isTower ? SCORE_TOWERS_ASSAULTED : SCORE_GRAVEYARDS_ASSAULTED;
@@ -777,7 +781,11 @@ void BattleGroundAV::ProcessPlayerAssaultsPoint(Player* player, AVNodeIds node)
 // Update node world state
 void BattleGroundAV::UpdateNodeWorldState(AVNodeIds node, uint32 newState)
 {
-    GetBgMap()->GetVariableManager().SetVariable(m_nodes[node].worldState, WORLD_STATE_REMOVE);
+    if (m_nodes[node].prevOwner == TEAM_INDEX_NEUTRAL)      // currently only snowfall is supported as neutral node
+        GetBgMap()->GetVariableManager().SetVariable(BG_AV_STATE_GY_SNOWFALL_N, WORLD_STATE_REMOVE);
+    else
+        GetBgMap()->GetVariableManager().SetVariable(m_nodes[node].worldState, WORLD_STATE_REMOVE);
+
     m_nodes[node].worldState = newState;
     GetBgMap()->GetVariableManager().SetVariable(m_nodes[node].worldState, WORLD_STATE_ADD);
 }
@@ -922,6 +930,7 @@ void BattleGroundAV::Reset()
 
         m_enemyTowersDestroyed[i] = 0;
         m_homeTowersControlled[i] = BG_AV_MAX_TOWERS_PER_TEAM;
+        m_activeEvents[BG_AV_NODE_CAPTAIN_DEAD_A + i] = BG_EVENT_NONE;
     }
 
     // initialize mine variables and active events
@@ -941,7 +950,7 @@ void BattleGroundAV::Reset()
     m_activeEvents[BG_AV_BOSS_A] = 0;
     m_activeEvents[BG_AV_BOSS_H] = 0;
 
-    for (uint8 i = 0; i < BG_AV_MAX_NODES; ++i)  // towers
+    for (uint8 i = BG_AV_NODE_DUNBALDAR_SOUTH; i < BG_AV_MAX_NODES; ++i)  // towers
         m_activeEvents[BG_AV_MARSHAL_A_SOUTH + i - BG_AV_NODE_DUNBALDAR_SOUTH] = 0;
 
     // initialize all nodes
@@ -960,8 +969,7 @@ void BattleGroundAV::Reset()
 // Handle battleground yells
 void BattleGroundAV::DoSendYellToTeam(PvpTeamIndex teamIdx, int32 textId, uint8 nodeId, bool useNode /*= true*/, int32 mineLangId /*= 0*/)
 {
-    // Get the specific herald for each team
-    Creature* pHerald = GetSingleCreatureFromStorage(teamIdx == TEAM_INDEX_ALLIANCE ? BG_AV_NPC_STORMPIKE_HERALD : BG_AV_NPC_FROSTWOLF_HERALD);
+    Creature* pHerald = GetSingleCreatureFromStorage(BG_AV_NPC_HERALD);
     if (!pHerald)
         return;
 

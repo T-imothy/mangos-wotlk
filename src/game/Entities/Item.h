@@ -361,9 +361,12 @@ class Item : public Object
         int32 GetSpellCharges(uint8 index/*0..5*/ = 0) const { return GetInt32Value(ITEM_FIELD_SPELL_CHARGES + index); }
         void SetSpellCharges(uint8 index/*0..5*/, int32 value) { SetInt32Value(ITEM_FIELD_SPELL_CHARGES + index, value); }
         bool HasMaxCharges() const;
-        void RestoreCharges();
+        void RestoreCharges(Player* owner);
 
+        uint32 GetBaseRepairCost() const;
         uint32 CalculateDurabilityRepairCost(float discountMod) const;
+        uint32 GetSellPrice() const;
+        bool HasUseSpellEnchantment() const;
 
         void SetLootState(ItemLootUpdateState state);
         bool HasGeneratedLoot() const { return m_loot && m_lootState != ITEM_LOOT_NONE && m_lootState != ITEM_LOOT_REMOVED; }
@@ -390,8 +393,8 @@ class Item : public Object
 
         void AddToClientUpdateList() override;
         void RemoveFromClientUpdateList() override;
-        void BuildUpdateData(UpdateDataMapType& update_players) override;
-        void UpdateVisibility(UpdateDataMapType& update_players) override;
+        void BuildUpdateData() override;
+        void UpdateVisibility() override;
 
         bool IsUsedInSpell() const { return m_usedInSpell; }
         void SetUsedInSpell(bool state) { m_usedInSpell = state; }

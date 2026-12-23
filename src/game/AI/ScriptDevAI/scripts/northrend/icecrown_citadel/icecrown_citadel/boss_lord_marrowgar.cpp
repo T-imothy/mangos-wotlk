@@ -211,10 +211,14 @@ struct boss_lord_marrowgarAI : public ScriptedAI
                 break;
             case PHASE_BONE_STORM_CHARGE:
 
-                // next charge to random enemy
+                // next charge to one of the two farthest players
                 if (m_uiBoneStormChargeTimer < uiDiff)
                 {
-                    if (Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_RANDOM, 0, nullptr, SELECT_FLAG_PLAYER))
+                    Unit* pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_FARTHEST_AWAY, urand(0, 1), nullptr, SELECT_FLAG_PLAYER);
+                    if (!pTarget)
+                        pTarget = m_creature->SelectAttackingTarget(ATTACKING_TARGET_FARTHEST_AWAY, 0, nullptr, SELECT_FLAG_PLAYER);
+
+                    if (pTarget)
                     {
                         float fX, fY, fZ;
                         pTarget->GetPosition(fX, fY, fZ);
@@ -339,12 +343,26 @@ struct npc_bone_spikeAI : public Scripted_NoMovementAI
         {
             // remove impale on death
             if (Unit* playerTarget = m_creature->GetSpawner())
-                playerTarget->RemoveAurasDueToSpell(SPELL_IMPALED);
+                playerTarget->RemoveAurasByCasterSpell(SPELL_IMPALED, m_creature->GetObjectGuid());
         }
+    }
+
+    void OnPassengerRide(Unit* passenger, bool boarded, uint8 /*seat*/) override
+    {
+        // Impaled has no duration and persists through death: it ends when the player leaves the spike
+        if (!boarded)
+            passenger->RemoveAurasByCasterSpell(SPELL_IMPALED, m_creature->GetObjectGuid());
     }
 
     void UpdateAI(const uint32 uiDiff) override
     {
+        // the spikes do not outlive the encounter, whether Marrowgar dies or resets
+        if (m_pInstance && m_pInstance->GetData(TYPE_MARROWGAR) != IN_PROGRESS)
+        {
+            m_creature->ForcedDespawn();
+            return;
+        }
+
         if (!m_bHasImpaled)
         {
             if (m_creature->IsTemporarySummon())

@@ -135,7 +135,6 @@ struct Icecrown25MeleeTrinket : public AuraScript
             return SPELL_AURA_PROC_FAILED;
         uint32 spellToCast = spellArray[urand(0, spellArray.size() - 1)];
         procData.triggeredSpellId = spellToCast;
-        procData.cooldown = std::chrono::seconds(1min + 45s).count();
         return SPELL_AURA_PROC_OK;
     }
 };
@@ -144,18 +143,10 @@ struct Icecrown25MeleeTrinket : public AuraScript
 // 64415 Val'anyr Hammer of Ancient Kings - Equip Effect
 struct ValanyrEquipEffect : public AuraScript
 {
-    bool OnCheckProc(Aura* /*aura*/, ProcExecutionData& procData) const override
-    {
-        if (procData.healthGain == 0)
-            return false;
-        return true;
-    }
-
-    SpellAuraProcResult OnProc(Aura* aura, ProcExecutionData& procData) const override
+    SpellAuraProcResult OnProc(Aura* /*aura*/, ProcExecutionData& procData) const override
     {
         if (!IsPositiveSpell(procData.spellInfo->Id))
             return SPELL_AURA_PROC_FAILED;
-        procData.cooldown = 45;
         return SPELL_AURA_PROC_OK;
     }
 };

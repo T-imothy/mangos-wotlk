@@ -22,6 +22,7 @@
 #include "Entities/Player.h"
 #include "Entities/Item.h"
 #include "Entities/Corpse.h"
+#include "Entities/Transports.h"
 #include "Maps/MapManager.h"
 #include "Maps/Map.h"
 #include "Grids/CellImpl.h"
@@ -204,28 +205,6 @@ ObjectAccessor::AddCorpse(Corpse* corpse)
     sObjectMgr.AddCorpseCellData(corpse->GetMapId(), cell_id, corpse->GetOwnerGuid().GetCounter(), corpse->GetInstanceId());
 }
 
-void
-ObjectAccessor::AddCorpsesToGrid(GridPair const& gridpair, GridType& grid, Map* map)
-{
-    Guard guard(i_corpseGuard);
-    for (auto& iter : i_player2corpse)
-        if (iter.second->GetGrid() == gridpair)
-        {
-            // verify, if the corpse in our instance (add only corpses which are)
-            if (map->Instanceable())
-            {
-                if (iter.second->GetInstanceId() == map->GetInstanceId())
-                {
-                    grid.AddWorldObject(iter.second);
-                }
-            }
-            else
-            {
-                grid.AddWorldObject(iter.second);
-            }
-        }
-}
-
 Corpse*
 ObjectAccessor::ConvertCorpseForPlayer(ObjectGuid player_guid, bool insignia)
 {
@@ -239,6 +218,9 @@ ObjectAccessor::ConvertCorpseForPlayer(ObjectGuid player_guid, bool insignia)
     }
 
     DEBUG_LOG("Deleting Corpse and spawning bones.");
+
+    // removing the corpse from the map takes it off its transport
+    GenericTransport* transport = corpse->GetTransport();
 
     // remove corpse from player_guid -> corpse map
     RemoveCorpse(corpse);
@@ -273,7 +255,7 @@ ObjectAccessor::ConvertCorpseForPlayer(ObjectGuid player_guid, bool insignia)
         bones->Relocate(corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ(), corpse->GetOrientation());
         bones->SetPhaseMask(corpse->GetPhaseMask(), false);
 
-        bones->SetUInt32Value(CORPSE_FIELD_FLAGS, CORPSE_FLAG_UNK2 | CORPSE_FLAG_BONES);
+        bones->SetUInt32Value(CORPSE_FIELD_FLAGS, (corpse->GetUInt32Value(CORPSE_FIELD_FLAGS) & CORPSE_FLAG_PVP) | CORPSE_FLAG_BONES);
         bones->SetOwnerGuid(player_guid);
 
         for (int i = 0; i < EQUIPMENT_SLOT_END; ++i)
@@ -284,6 +266,10 @@ ObjectAccessor::ConvertCorpseForPlayer(ObjectGuid player_guid, bool insignia)
 
         // add bones in grid store if grid loaded where corpse placed
         map->Add(bones);
+
+        // the bones stay aboard the transport the corpse was on
+        if (transport)
+            transport->AddPassenger(bones, true);
     }
 
     // all references to the corpse should be removed at this point

@@ -143,6 +143,31 @@ struct FlagAuraBg : public AuraScript, public SpellScript
             aura->GetTarget()->RemoveSpellAuraHolder(aura->GetHolder());
         return SPELL_AURA_PROC_OK;
     }
+
+    void OnApply(Aura* aura, bool apply) const override
+    {
+        // handled once per holder: Silithyst has three aura effects, a battleground flag only the first
+        if (aura->GetEffIndex() != EFFECT_INDEX_0)
+            return;
+
+        Unit* unitTarget = aura->GetTarget();
+        if (!unitTarget || !unitTarget->IsPlayer())
+            return;
+
+        Player* player = static_cast<Player*>(unitTarget);
+
+        if (apply)
+            player->pvpInfo.isPvPFlagCarrier = true;
+        else
+        {
+            player->pvpInfo.isPvPFlagCarrier = false;
+
+            if (BattleGround* bg = player->GetBattleGround())
+                bg->HandlePlayerDroppedFlag(player);
+            else if (OutdoorPvP* outdoorPvP = player->GetMap()->GetOutdoorPvPMgr().GetScript(player->GetCachedZoneId()))
+                outdoorPvP->HandleDropFlag(player, aura->GetSpellProto()->Id);
+        }
+    }
 };
 
 struct FlagClickBg : public SpellScript
@@ -153,6 +178,8 @@ struct FlagClickBg : public SpellScript
         {
             case 61266:                                         // Warsong Flag
             case 61265:                                         // Silverwing Flag
+            case 23384:                                         // Warsong Flag, dropped
+            case 23383:                                         // Silverwing Flag, dropped
                 return spell->GetTrueCaster()->GetMapId() == 489 && spell->GetTrueCaster()->GetMap()->IsBattleGround() ? SPELL_CAST_OK : SPELL_FAILED_REQUIRES_AREA;
             case 34976:                                         // Netherstorm Flag
                 return spell->GetTrueCaster()->GetMapId() == 566 && spell->GetTrueCaster()->GetMap()->IsBattleGround() ? SPELL_CAST_OK : SPELL_FAILED_REQUIRES_AREA;
@@ -167,11 +194,13 @@ struct FlagClickBg : public SpellScript
         uint32 eventId = 0;
         switch (spell->m_spellInfo->Id)
         {
-            case 61265: spellId = 23335; eventId = 8504; break; // Alliance Flag Pickup
-            case 61266: spellId = 23333; eventId = 8505; break; // Horde Flag Pickup
+            case 61265:
+            case 23383: spellId = 23335; eventId = 8504; break; // Alliance Flag Pickup
+            case 61266:
+            case 23384: spellId = 23333; eventId = 8505; break; // Horde Flag Pickup
         }
 
-        // flagstand and flagdrop share spells
+        // flagstand and flagdrop share this script
         if (spell->GetTrueCaster()->IsGameObject() && static_cast<GameObject*>(spell->GetTrueCaster())->GetGoType() == GAMEOBJECT_TYPE_FLAGDROP)
         {
             if (WorldObject* spawner = static_cast<GameObject*>(spell->GetTrueCaster())->GetSpawner())
@@ -264,7 +293,7 @@ struct spell_outdoor_pvp_banner_trigger : public SpellScript
         {
             Player* player = static_cast<Player*>(spell->GetUnitTarget());
 
-            if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(player->GetCachedZoneId()))
+            if (OutdoorPvP* outdoorPvP = player->GetMap()->GetOutdoorPvPMgr().GetScript(player->GetCachedZoneId()))
                 outdoorPvP->HandleGameObjectUse(player, static_cast<GameObject*>(obj));
         }
     }
@@ -280,7 +309,7 @@ struct OutdoorPvpNotifyAI : public GameObjectAI
             return;
 
         Player* player = static_cast<Player*>(user);
-        if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(player->GetCachedZoneId()))
+        if (OutdoorPvP* outdoorPvP = player->GetMap()->GetOutdoorPvPMgr().GetScript(player->GetCachedZoneId()))
             outdoorPvP->HandleGameObjectUse(player, m_go);
     }
 };

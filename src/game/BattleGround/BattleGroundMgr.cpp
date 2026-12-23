@@ -52,7 +52,7 @@ INSTANTIATE_SINGLETON_1(BattleGroundMgr);
 /***            BATTLEGROUND MANAGER                   ***/
 /*********************************************************/
 
-BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false)
+BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false), m_nextPvpStatsBattleGroundId(1)
 {
     for (uint8 i = BATTLEGROUND_TYPE_NONE; i < MAX_BATTLEGROUND_TYPE_ID; ++i)
         m_battleGrounds[i].clear();
@@ -488,13 +488,10 @@ BattleGround* BattleGroundMgr::CreateNewBattleGround(BattleGroundTypeId bgTypeId
 
     bgTypeId = isRandom ? BATTLEGROUND_RB : bgTypeId;
 
-    // will also set m_bgMap, instanceid
+    // will also set m_bgMap, instanceid and reset the new bg (set status to status_wait_queue from status_none)
     sMapMgr.CreateBgMap(bg->GetMapId(), instanceId, bg);
 
     bg->SetClientInstanceId(clientInstanceId);
-
-    // reset the new bg (set status to status_wait_queue from status_none)
-    bg->Reset();
 
     // start the joining of the bg
     bg->SetStatus(STATUS_WAIT_JOIN);
@@ -576,6 +573,16 @@ void BattleGroundMgr::AddBattleGround(uint32 instanceId, BattleGroundTypeId bgTy
     MaNGOS::unique_trackable_ptr<BattleGround>& ptr = m_battleGrounds[bgTypeId][instanceId];
     ptr.reset(bg);
     bg->SetWeakPtr(ptr);
+}
+
+/**
+  Method that gets the first free id of pvpstats_battlegrounds, once at startup
+*/
+void BattleGroundMgr::LoadPvpStatsBattleGroundId()
+{
+    auto queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM pvpstats_battlegrounds");
+    if (queryResult)
+        m_nextPvpStatsBattleGroundId = (*queryResult)[0].GetUInt64() + 1;
 }
 
 /**
