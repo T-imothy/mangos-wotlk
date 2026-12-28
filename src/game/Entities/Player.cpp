@@ -16910,7 +16910,8 @@ bool Player::LoadFromDB(ObjectGuid guid, SqlQueryHolder* holder)
         if (GameObjectData const* data = sObjectMgr.GetGOData(transGUID))
         {
             GameObjectInfo const* transportInfo = sGOStorage.LookupEntry<GameObjectInfo>(data->id);
-            if (transportInfo->type == GAMEOBJECT_TYPE_TRANSPORT)
+            // A ship entry can coincide with a spawn GUID that has no fixed template.
+            if (transportInfo && transportInfo->type == GAMEOBJECT_TYPE_TRANSPORT)
             {
                 guid = ObjectGuid(transportInfo->GetHighGuid(), data->id, transGUID);
                 m_movementInfo.t_guid = guid;
