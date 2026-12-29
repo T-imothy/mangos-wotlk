@@ -131,6 +131,7 @@ class BattlefieldPlayer
 {
     public:
         BattlefieldPlayer() : removeTime(0), removeDelay(0) {}
+        virtual ~BattlefieldPlayer() = default;
 
         time_t removeTime;
         uint32 removeDelay;

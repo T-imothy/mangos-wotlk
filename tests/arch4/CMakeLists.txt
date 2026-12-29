@@ -383,6 +383,8 @@ endif()
 
 if(WIN32 AND MSVC)
   add_test(NAME delayed_script_guard COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/delayed_script_guard_regression.py ${PROJECT_SOURCE_DIR})
+  add_test(NAME wintergrasp_exit COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/wintergrasp_exit_regression.py ${PROJECT_SOURCE_DIR})
+  set_tests_properties(wintergrasp_exit PROPERTIES TIMEOUT 120)
   set_tests_properties(delayed_script_guard PROPERTIES TIMEOUT 120)
 endif()
 

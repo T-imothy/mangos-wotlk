@@ -97,7 +97,10 @@ void Battlefield::HandlePlayerLeaveZone(Player* player, bool isMainZone)
             itr->second->removeDelay = BF_UNACCEPTED_REMOVE_DELAY;
         }
         else
+        {
+            delete itr->second;
             m_activePlayers.erase(itr);
+        }
     }
 }
 
@@ -168,28 +171,52 @@ void Battlefield::InitPlayersBeforeBattle()
 */
 void Battlefield::UpdateBattlefieldPlayers()
 {
-    bool bRemoved = false;
-    for (BattlefieldPlayerDataMap::iterator itr = m_activePlayers.begin(); itr != m_activePlayers.end();)
+    // A delayed exit can outlive the player's presence on this map. Never
+    // perform a cross-map cast through the global online-player registry.
+    auto const now = time(nullptr);
+    auto expired = [now](BattlefieldPlayer const& data)
     {
-        if (itr->second->removeTime && itr->second->removeTime + itr->second->removeDelay < time(nullptr))
+        return data.removeTime && data.removeTime + data.removeDelay < now;
+    };
+    std::vector<ObjectGuid> exits;
+    for (auto const& entry : m_activePlayers)
+        if (expired(*entry.second))
+            exits.push_back(entry.first);
+
+    bool bRemoved = false;
+    for (ObjectGuid guid : exits)
+    {
+        auto itr = m_activePlayers.find(guid);
+        if (itr == m_activePlayers.end() || !expired(*itr->second))
+            continue;
+
+        // Teleport and raid callbacks may re-enter leave or rejoin logic.
+        // Retire this exact entry before either callback can see it.
+        auto* record = itr->second;
+        m_activePlayers.erase(itr);
+        delete record;
+
+        if (m_zonePlayers.count(guid))
         {
-            // kick player from zone
-            delete itr->second;
-            if (Player* player = sObjectMgr.GetPlayer(itr->first))
-                KickBattlefieldPlayer(player);
-
-            // remove player from group
-            if (HasPlayer(itr->first))
+            Player* local = nullptr;
+            for (auto const& ref : m_map.GetPlayers())
             {
-                RemovePlayerFromRaid(itr->first);
-                bRemoved = true;
+                Player* candidate = ref.getSource();
+                if (candidate && candidate->GetObjectGuid() == guid)
+                {
+                    local = candidate;
+                    break;
+                }
             }
-
-            m_activePlayers.erase(itr++);
-
+            if (local)
+                KickBattlefieldPlayer(local);
         }
-        else
-            ++itr;
+
+        if (HasPlayer(guid))
+        {
+            RemovePlayerFromRaid(guid);
+            bRemoved = true;
+        }
     }
 
     // call the update function for specific script action

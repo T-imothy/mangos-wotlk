@@ -10412,11 +10412,26 @@ void Spell::EffectScriptEffect(SpellEffectIndex eff_idx)
     auto& data = SpellTargetMgr::GetSpellTargetingData(m_spellInfo->Id);
     SpellTargetImplicitType effectTargetType = data.implicitType[eff_idx];
 
+    // Spell 53360 can transfer a player in effect 0 before the script
+    // effect runs. Never dereference a detached caster's asserting GetMap().
+    Map* scriptMap = nullptr;
+    if (m_trueCaster->IsPlayer())
+    {
+        auto* player = static_cast<Player*>(m_trueCaster);
+        if (!player->IsInWorld() || player->IsBeingTeleportedFar())
+            return;
+        scriptMap = player->GetMapRef().getTarget();
+        if (!scriptMap)
+            return;
+    }
+    else
+        scriptMap = m_trueCaster->GetMap();
+
     DEBUG_FILTER_LOG(LOG_FILTER_SPELL_CAST, "Spell ScriptStart spellid %u in EffectScriptEffect", m_spellInfo->Id);
     if (effectTargetType == TARGET_TYPE_UNIT || effectTargetType == TARGET_TYPE_UNIT_DEST)
-        m_trueCaster->GetMap()->ScriptsStart(SCRIPT_TYPE_SPELL, m_spellInfo->Id, m_trueCaster, unitTarget);
+        scriptMap->ScriptsStart(SCRIPT_TYPE_SPELL, m_spellInfo->Id, m_trueCaster, unitTarget);
     else if (effectTargetType == TARGET_TYPE_GAMEOBJECT || (effectTargetType == TARGET_TYPE_LOCK && gameObjTarget))
-        m_trueCaster->GetMap()->ScriptsStart(SCRIPT_TYPE_SPELL, m_spellInfo->Id, m_trueCaster, gameObjTarget);
+        scriptMap->ScriptsStart(SCRIPT_TYPE_SPELL, m_spellInfo->Id, m_trueCaster, gameObjTarget);
 }
 
 void Spell::EffectSanctuary(SpellEffectIndex /*eff_idx*/)

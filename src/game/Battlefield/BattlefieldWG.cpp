@@ -1272,7 +1272,14 @@ void BattlefieldWG::SetupPlayerPosition(Player* player)
 
 void BattlefieldWG::KickBattlefieldPlayer(Player* player)
 {
-    // Note: this logic has to be confirmed
+    // Applies to AFK and delayed exits. Do not drag a departed player back
+    // from another map or start a second transfer during logout/loading.
+    if (!player || !player->IsInWorld() || player->IsBeingTeleported() ||
+        player->GetMapRef().getTarget() != &m_map || player->GetCachedZoneId() != m_zoneId)
+        return;
+    auto member = m_zonePlayers.find(player->GetObjectGuid());
+    if (member == m_zonePlayers.end() || !member->second)
+        return;
     player->CastSpell(player, SPELL_TELEPORT_DALARAN, TRIGGERED_OLD_TRIGGERED);
 }
 
