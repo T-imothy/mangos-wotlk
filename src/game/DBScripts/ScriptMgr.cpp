@@ -1454,6 +1454,9 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                         sLog.outError(" DB-SCRIPTS: Process table `%s` id %u, command %u has buddy %u by guid %u but buddy is dead, skipping.", m_table, m_script->id, m_script->command, buddy->GetEntry(), m_script->searchRadiusOrGuid);
                         return { false, false };
                     }
+                    // A GUID lookup can return a corpse. A termination check must
+                    // see the same live/dead filter as the commands it guards.
+                    buddy = nullptr;
                 }
             }
             else

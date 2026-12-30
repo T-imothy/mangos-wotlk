@@ -388,8 +388,10 @@ struct world_map_eastern_kingdoms : public ScriptedMap, public TimerManager
         }
         else if (event_id == GAME_EVENT_GURUBASHI_ARENA && activate)
         {
+            // Activation can be delivered while the arena walk is already in progress.
             if (Creature* creature = GetSingleCreatureFromStorage(NPC_SHORT_JOHN_MITHRIL))
-                creature->GetMotionMaster()->MoveWaypoint();
+                if (creature->GetMotionMaster()->GetCurrentMovementGeneratorType() != WAYPOINT_MOTION_TYPE)
+                    creature->GetMotionMaster()->MoveWaypoint();
         }
         else if (event_id == GAME_EVENT_BREWFEST_DARK_IRON_ATTACK && activate)
             m_brewfestEvent.StartDarkIronAttackEvent();
