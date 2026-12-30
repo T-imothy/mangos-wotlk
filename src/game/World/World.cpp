@@ -99,6 +99,7 @@
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/RandomPlayerbotMgr.h"
 #include "playerbot/BotLoginWork.h"
+#include "playerbot/BotStartupReads.h"
 #include "playerbot/BotRecruitment.h"
 #include "playerbot/RandomItemMgr.h"
 #include "playerbot/TravelMgr.h"
@@ -1120,6 +1121,21 @@ void World::SetInitialWorldSettings()
 
     m_bgQueue.SetNextRatingDiscardUpdate(std::chrono::milliseconds(sWorld.getConfig(CONFIG_UINT32_ARENA_RATING_DISCARD_TIMER)));
 
+#ifdef ENABLE_PLAYERBOTS
+    // Both databases are open. Give the large Wrath equipment cache the
+    // spell, creature and map initialization interval to finish reading.
+    // StartupReads prevents a second worker inside PlayerbotAIConfig.
+    std::unique_ptr<BotStartup::StartupReads> botReads;
+    if (sConfig.GetBoolDefault("Playerbot.OverlapCacheReads", true))
+    {
+        Config botConfig;
+        if (botConfig.SetSource(_D_AIPLAYERBOT_CONFIG, "PlayerBots_") &&
+            botConfig.GetBoolDefault("AiPlayerbot.Enabled", false))
+            botReads = std::make_unique<BotStartup::StartupReads>(
+                botConfig.GetBoolDefault("AiPlayerbot.AutoDoQuests", true) ||
+                botConfig.GetBoolDefault("AiPlayerbot.AutonomousTravel", true));
+    }
+#endif
     sLog.outString("Loading spell groups...");
     sSpellStacker.LoadSpellGroups();
 
@@ -1716,6 +1732,7 @@ void World::SetInitialWorldSettings()
 
 #ifdef ENABLE_PLAYERBOTS
     { LifecyclePhase phase("startup.playerbots"); sPlayerbotAIConfig.Initialize(); }
+    botReads.reset();
 #ifndef BUILD_AHBOT
     auctionbot.Init();
 #endif

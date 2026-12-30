@@ -1432,6 +1432,17 @@ bool ScriptAction::GetScriptCommandObject(const ObjectGuid guid, bool includeIte
     return true;
 }
 
+static constexpr bool OptionalSceneStep(uint32 table, uint32 scene, uint32 delay, uint32 command,
+                                        uint32 actor, uint32 guid, uint32 flags)
+{
+    if (table == SCRIPT_TYPE_RELAY && scene == 10140 && actor == 22243 && guid == 78252)
+        return command == SCRIPT_COMMAND_TALK && (delay == 4000 || delay == 301000) && flags == 19;
+    if (table == SCRIPT_TYPE_CREATURE_MOVEMENT && scene == 1686711 && actor == 16867 && guid == 161593 && delay == 18000)
+        return (command == SCRIPT_COMMAND_SET_FACING && flags == 19) ||
+               (command == SCRIPT_COMMAND_SEND_AI_EVENT && flags == 23);
+    return false;
+}
+
 /// Select source and target for a script command
 /// Returns false if an error happened
 std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* originalSource, WorldObject* originalTarget, std::vector<WorldObject*>& finalSources, std::vector<WorldObject*>& finalTargets) const
@@ -1446,6 +1457,20 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
             if (m_script->IsCreatureBuddy())
             {
                 buddy = m_map->GetCreature(m_script->searchRadiusOrGuid);
+
+                // The Arcanist can die during the five-minute slave event.
+                // Only the two speeches are optional. Keep the spell and
+                // EventAI cleanup scheduled. Likewise an ambushed grunt
+                // cannot turn or receive a delayed event, but its partner
+                // must still receive the independent release at 18 seconds.
+                if (buddy && !static_cast<Creature*>(buddy)->IsAlive() &&
+                    !m_script->IsDeadOrDespawnedBuddy() &&
+                    OptionalSceneStep(m_scriptType, m_script->id, m_script->delay, m_script->command,
+                                      buddy->GetEntry(), m_script->searchRadiusOrGuid, m_script->data_flags))
+                {
+                    DETAIL_FILTER_LOG(LOG_FILTER_DB_SCRIPT, "DB-SCRIPTS: optional participant %u died during scene %u, continuing remaining steps.", buddy->GetEntry(), m_script->id);
+                    return { false, false };
+                }
 
                 if (buddy && ((Creature*)buddy)->IsAlive() == m_script->IsDeadOrDespawnedBuddy())
                 {
@@ -1697,6 +1722,17 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
 
             if (buddies.empty() && m_script->command != SCRIPT_COMMAND_TERMINATE_SCRIPT)
             {
+                // The cavalier tests for a live soldier at t=0. At t=4s
+                // that soldier may have died or left the original ten yards.
+                // The final salute has no other target or follow-up.
+                if (m_scriptType == SCRIPT_TYPE_CREATURE_MOVEMENT && m_script->id == 2131401 &&
+                    m_script->delay == 4000 && m_script->command == SCRIPT_COMMAND_EMOTE &&
+                    m_script->buddyEntry == 22016 && m_script->searchRadiusOrGuid == 10 &&
+                    m_script->data_flags == SCRIPT_FLAG_SOURCE_TARGETS_SELF && origin->GetEntry() == 22018)
+                {
+                    DETAIL_FILTER_LOG(LOG_FILTER_DB_SCRIPT, "DB-SCRIPTS: Eclipsion soldier left before the final salute.");
+                    return { false, false };
+                }
                 uint32 suppressed = 0, windowMs = 0;
                 if (ShouldReportDbScriptWarning(MakeDbScriptWarningKey(m_table, m_script->id, m_script->command, m_script->buddyEntry, 2), suppressed, windowMs))
                     sLog.outErrorDb(" DB-SCRIPTS: Process table `%s` id %u, command %u has buddy %u not found in range %u of searcher %s (data-flags %u), skipping. repeat_suppressed=%u window_ms=%u", m_table, m_script->id, m_script->command, m_script->buddyEntry, m_script->searchRadiusOrGuid, origin->GetGuidStr().c_str(), m_script->data_flags, suppressed, windowMs);

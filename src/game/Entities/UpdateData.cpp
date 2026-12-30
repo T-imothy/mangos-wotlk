@@ -209,7 +209,12 @@ void UpdateData::Clear()
 
 void UpdateData::SendData(WorldSession& session) const
 {
-    if (!HasData())
+    // A socketless bot may only have control or aura notifications.
+    if (!HasData()
+#ifdef ENABLE_PLAYERBOTS
+        && (m_afterCreatePacket.empty() || session.HasClientSocket())
+#endif
+    )
         return;
 
     size_t firstBlock = 0;
