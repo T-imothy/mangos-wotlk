@@ -16933,16 +16933,28 @@ bool Player::LoadFromDB(ObjectGuid guid, SqlQueryHolder* holder)
         }
         GenericTransport* transport = GetMap()->GetTransport(guid);
         Map* map = GetMap();
-        if (!transport)
+        if (!transport && guid.GetHigh() == HIGHGUID_MO_TRANSPORT)
         {
-            // a transport that crosses maps may be on the other map of its path, which is never instanced
-            if (transportTemplate && transportTemplate->mapsUsed.size() > 1)
+            // A ship can move into another continent partition while the
+            // passenger is offline. Never create a map from stale passenger XY.
+            auto const* route = transportTemplate;
+            if (route && !route->inInstance)
             {
-                uint32 mapId = *transportTemplate->mapsUsed.begin();
-                if (mapId == map->GetId()) // only two maps max
-                    mapId = *transportTemplate->mapsUsed.rbegin();
-                map = sMapMgr.CreateMap(mapId, this);
-                transport = map->GetTransport(guid);
+                for (uint32 id : route->mapsUsed)
+                {
+                    auto const* entry = sMapStore.LookupEntry(id);
+                    if (!entry || entry->Instanceable()) continue;
+                    sMapMgr.DoForAllMapsWithMapId(id, [&](Map* candidate)
+                    {
+                        if (transport) return;
+                        if (auto* ship = candidate->GetTransport(guid))
+                        {
+                            map = candidate;
+                            transport = ship;
+                        }
+                    });
+                    if (transport) break;
+                }
             }
         }
         if (transport)
@@ -16962,7 +16974,7 @@ bool Player::LoadFromDB(ObjectGuid guid, SqlQueryHolder* holder)
 
         if (!m_transport && !elevator)
         {
-            sLog.outError("%s have problems with transport guid (%u). Teleport to default race/class locations.",
+            sLog.outError("%s cannot board transport (%u) at login. Returning to home bind.",
                 guid.GetString().c_str(), transGUID);
 
             RelocateToHomebind();
