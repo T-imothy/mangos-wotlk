@@ -17,6 +17,7 @@
  */
 
 #include "DBScripts/ScriptMgr.h"
+#include "DBScripts/SharthImage.h"
 #include "Policies/Singleton.h"
 #include "Log/Log.h"
 #include "Util/ProgressBar.h"
@@ -1652,6 +1653,20 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
             if (origin && origin->GetTypeId() == TYPEID_PLAYER && originalTarget && originalTarget->GetTypeId() != TYPEID_PLAYER)
                 origin = originalTarget;
 
+            // The attacker can be a pet. Resolve the image relative to
+            // Sharth, preserving the original target for the facing step.
+            WorldObject* sharth = nullptr;
+            if (SharthImage::IsOptionalStep(m_scriptType == SCRIPT_TYPE_RELAY, m_map->GetId(),
+                    m_script->id, m_script->delay, m_script->buddyEntry, m_script->searchRadiusOrGuid,
+                    m_script->data_flags, m_script->command == SCRIPT_COMMAND_START_RELAY_SCRIPT &&
+                        m_script->relayScript.relayId == 10026 && !m_script->relayScript.templateId,
+                    m_script->command == SCRIPT_COMMAND_SET_FACING))
+            {
+                sharth = SharthImage::Actor(originalSource, originalTarget);
+                if (sharth && sharth->GetTypeId() != TYPEID_UNIT) sharth = nullptr;
+                if (sharth) origin = sharth;
+            }
+
             if (m_script->IsCreatureBuddy())
             {
                 Creature* creatureBuddy = nullptr;
@@ -1677,13 +1692,15 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                     }
                     else
                     {
-                        MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck u_check(*origin, m_script->buddyEntry, true, false, m_script->searchRadiusOrGuid, true);
+                        // Use the facing step's radius for the same image on cleanup.
+                    uint32 const searchRadius = sharth ? 30u : m_script->searchRadiusOrGuid;
+                    MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck u_check(*origin, m_script->buddyEntry, true, false, searchRadius, true);
                         MaNGOS::CreatureLastSearcher<MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck> searcher(creatureBuddy, u_check);
 
                         if (m_script->data_flags & SCRIPT_FLAG_BUDDY_IS_PET)
-                            Cell::VisitWorldObjects(origin, searcher, m_script->searchRadiusOrGuid);
+                            Cell::VisitWorldObjects(origin, searcher, searchRadius);
                         else                                        // Normal Creature
-                            Cell::VisitGridObjects(origin, searcher, m_script->searchRadiusOrGuid);
+                            Cell::VisitGridObjects(origin, searcher, searchRadius);
                     }
 
                     if (creatureBuddy)
@@ -1725,6 +1742,11 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                 // The cavalier tests for a live soldier at t=0. At t=4s
                 // that soldier may have died or left the original ten yards.
                 // The final salute has no other target or follow-up.
+                if (sharth)
+                {
+                    DETAIL_FILTER_LOG(LOG_FILTER_DB_SCRIPT, "DB-SCRIPTS: Sharth aggro outside the image scene, skipping relay step %u.", m_script->id);
+                    return { false, false };
+                }
                 if (m_scriptType == SCRIPT_TYPE_CREATURE_MOVEMENT && m_script->id == 2131401 &&
                     m_script->delay == 4000 && m_script->command == SCRIPT_COMMAND_EMOTE &&
                     m_script->buddyEntry == 22016 && m_script->searchRadiusOrGuid == 10 &&

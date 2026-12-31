@@ -17,6 +17,7 @@
  */
 
 #include "Common.h"
+#include "Spells/LightningShieldPolicy.h"
 #include "Log/Log.h"
 #include "Globals/ObjectMgr.h"
 #include "Spells/SpellMgr.h"
@@ -3590,6 +3591,11 @@ SpellAuraProcResult Unit::HandleProcTriggerSpellAuraProc(ProcExecutionData& data
             // Lightning Shield (overwrite non existing triggered spell call in spell.dbc
             if (auraSpellInfo->SpellFamilyFlags & uint64(0x0000000000000400))
             {
+                // Two reactive shields must not feed one another. An ignored
+                // discharge consumes neither a charge nor a proc cooldown.
+                if (spellInfo && LightningShield::IsDischarge(spellInfo->Id))
+                    return SPELL_AURA_PROC_CANT_TRIGGER;
+
                 switch (auraSpellInfo->Id)
                 {
                     case 324:                           // Rank 1
