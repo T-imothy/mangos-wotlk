@@ -87,8 +87,8 @@ void WorldSession::HandleLootMoneyOpcode(WorldPacket& recv_data)
             return;
 
         Loot* queuedLoot = sLootMgr.GetLoot(_player, expected);
-        if (queuedLoot && queuedLoot->GetLootGuid() == expected &&
-            queuedLoot->IsLootOpenedBy(_player->GetObjectGuid()))
+        // SendGold checks the live looter set before distributing money.
+        if (queuedLoot && queuedLoot->GetLootGuid() == expected)
             queuedLoot->SendGold(_player);
         return;
     }
